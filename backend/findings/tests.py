@@ -106,3 +106,4 @@ class AnalyzeTests(TestCase):
         self.assertEqual(owner_domain("*.api.shop.com"), "shop.com")
         self.assertIsNone(owner_domain("kubernetes.default.svc"))
         self.assertIsNone(owner_domain("10.0.0.1"))
+        self.assertIsNone(owner_domain("kubernetes.default"))
