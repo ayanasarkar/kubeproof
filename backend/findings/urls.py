@@ -4,5 +4,7 @@ from . import views
 
 urlpatterns = [
     path("analyze/", views.analyze_view),
-    # Moyukh: add findings/, findings/<int:pk>/ and findings/<int:pk>/report/ here
+    path("findings/", views.finding_list),
+    path("findings/<int:pk>/", views.finding_detail),
+    path("findings/<int:pk>/report/", views.finding_report),
 ]

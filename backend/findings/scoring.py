@@ -1,5 +1,6 @@
 """Simple, explainable owner guesses. Every guess lists its evidence."""
 import ipaddress
+import re
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -18,7 +19,8 @@ def owner_domain(host):
         return None
     except ValueError:
         pass
-    if "." not in host or any(host == s or host.endswith("." + s) for s in IGNORED):
+    # certificate names are untrusted: only real host names may reach a report
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)+", host) or any(host == s or host.endswith("." + s) for s in IGNORED):
         return None
     labels = host.split(".")
     keep = 3 if ".".join(labels[-2:]) in TWO_PART_SUFFIXES else 2

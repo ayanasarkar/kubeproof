@@ -252,8 +252,8 @@ const PROOF = (signature: string, ca: string) =>
   signature === "verified" ? "Signature verified" : ca === "matched" ? "Certificate matched" : signature === "failed" ? "Signature failed" : "Not verified";
 
 const ROADMAP: [string, string, string[]][] = [
-  ["Built", "bg-ok", ["Token and kubeconfig analysis", "Signature and certificate checks", "Folder scanner in Go"]],
-  ["Next", "bg-accent", ["Reports written by the backend", "Saved findings served to this app", "Testing on a GKE cluster"]],
+  ["Built", "bg-ok", ["Token and kubeconfig analysis", "Signature and certificate checks", "Folder scanner in Go", "Risk level with reasons", "Saved findings and reports"]],
+  ["Next", "bg-accent", ["Testing on a GKE cluster", "Login for the dashboard"]],
   ["Later", "bg-muted", ["Accounts and team workspaces", "Watching repositories for leaks", "Alerts sent to owners"]],
 ];
 

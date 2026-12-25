@@ -2,10 +2,14 @@ Base URL: http://localhost:8000/api
 
 POST /analyze/          body: {"credential": "<token or kubeconfig text>",
                                "server_cert": "<optional PEM sample>"}
-GET  /findings/         returns a list of findings, newest first
+GET  /findings/         returns a list of findings, newest first (200 at most)
 GET  /findings/{id}/    returns one finding
+PATCH /findings/{id}/   body: {"resolution": "open" | "reported" | "rotated"}
 GET  /findings/{id}/report/   returns {"text": "..."}
-Errors: HTTP 400 {"error": "message"}
+Errors: {"error": "message"} with HTTP 400 (bad input), 404 (no such finding)
+or 429 (too many requests: 60 analyses a minute)
+
+Analyzing the same credential again updates its finding and raises times_seen.
 
 Finding:
 {
@@ -22,7 +26,16 @@ Finding:
   "status": "possibly_live" | "expired" | "unknown",
   "owners": [{"name": "Example Org", "confidence": "low" | "medium" | "high",
               "evidence": ["..."]}],
-  "created_at": "2026-12-25T10:00:00Z"
+  "identity": {"kind": "service_account" | "user", "name": "deployer",
+               "namespace": "kube-system", "groups": []} | null,
+  "risk": "low" | "medium" | "high" | "critical",
+  "risk_reasons": ["..."],
+  "resolution": "open" | "reported" | "rotated",
+  "times_seen": 1,
+  "created_at": "2026-12-25T10:00:00Z",
+  "last_seen_at": "2026-12-25T10:00:00Z"
 }
+
+identity is what the credential claims about itself. It is not proof.
 
 The credential itself is never stored or returned.

@@ -20,6 +20,7 @@ type analysis struct {
 	Signature string `json:"signature"`
 	CAMatch   string `json:"ca_match"`
 	Status    string `json:"status"`
+	Risk      string `json:"risk"`
 	Owners    []struct {
 		Name       string `json:"name"`
 		Confidence string `json:"confidence"`
@@ -112,8 +113,8 @@ func run(args []string, out, errOut io.Writer) int {
 			code = 2
 			continue
 		}
-		fmt.Fprintf(out, "  signature    %s\n  ca match     %s\n  status       %s\n",
-			clean(result.Signature), clean(result.CAMatch), clean(result.Status))
+		fmt.Fprintf(out, "  signature    %s\n  ca match     %s\n  status       %s\n  risk         %s\n",
+			clean(result.Signature), clean(result.CAMatch), clean(result.Status), clean(result.Risk))
 		for _, owner := range result.Owners {
 			fmt.Fprintf(out, "  owner guess  %s (%s)\n", clean(owner.Name), clean(owner.Confidence))
 		}

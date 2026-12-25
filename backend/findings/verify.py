@@ -52,9 +52,11 @@ def verify_signature(token, issuer):
         return "not_checked"
     if header.get("alg") not in ALGORITHMS:
         return "failed"
+    if header.get("kid"):
+        keys = [k for k in keys if k.get("kid") == header["kid"]]
+        if not keys:
+            return "not_checked"  # the issuer may have rotated that key: not proof of a forgery
     for jwk in keys:
-        if header.get("kid") and jwk.get("kid") != header["kid"]:
-            continue
         try:
             jwt.decode(token, jwt.PyJWK(jwk, algorithm=header["alg"]).key,
                        algorithms=[header["alg"]],
