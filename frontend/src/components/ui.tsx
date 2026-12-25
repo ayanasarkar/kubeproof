@@ -21,6 +21,13 @@ const LABELS: Record<string, [string, string]> = {
   failed: ["Failed", "bg-bad"],
   no_match: ["No match", "bg-bad"],
   not_checked: ["Not checked", "bg-muted"],
+  critical: ["Critical", "bg-bad"],
+  high: ["High", "bg-accent"],
+  medium: ["Medium", "bg-muted"],
+  low: ["Low", "bg-ok"],
+  open: ["Open", "bg-accent"],
+  reported: ["Reported", "bg-muted"],
+  rotated: ["Rotated", "bg-ok"],
 };
 
 export function Badge({ value }: { value: string }) {

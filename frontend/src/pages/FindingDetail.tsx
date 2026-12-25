@@ -1,5 +1,6 @@
 import { Link, useParams } from "react-router-dom";
-import { api, type Finding } from "../api";
+import { useState } from "react";
+import { api, type Finding, type Resolution } from "../api";
 import { Badge, Card, ErrorState, Loader } from "../components/ui";
 import { useLoad } from "../components/useLoad";
 import { title } from "./Findings";
@@ -16,6 +17,43 @@ function checks(f: Finding) {
   ];
 }
 
+const who = (f: Finding) => {
+  if (!f.identity) return "Not stated";
+  const { kind, name, namespace, groups } = f.identity;
+  if (kind === "service_account") return `Service account ${namespace}/${name}`;
+  return groups.length ? `User ${name} (${groups.join(", ")})` : `User ${name}`;
+};
+
+function ResolutionPicker({ finding }: { finding: Finding }) {
+  const [value, setValue] = useState(finding.resolution);
+  const [error, setError] = useState("");
+
+  async function save(next: Resolution) {
+    const before = value;
+    setValue(next);
+    setError("");
+    try {
+      await api.setResolution(String(finding.id), next);
+    } catch (e) {
+      setValue(before);
+      setError((e as Error).message);
+    }
+  }
+
+  return (
+    <label className="flex flex-wrap items-center gap-2 text-sm text-muted">
+      Follow-up
+      <select value={value} onChange={(e) => save(e.target.value as Resolution)}
+        className="border-2 border-line bg-panel px-2 py-1 text-ink">
+        <option value="open">Open</option>
+        <option value="reported">Reported to owner</option>
+        <option value="rotated">Rotated</option>
+      </select>
+      {error && <span role="alert">{error}</span>}
+    </label>
+  );
+}
+
 export default function FindingDetail() {
   const { id = "" } = useParams();
   const { data: f, error, retry } = useLoad(() => api.get(id), id);
@@ -27,8 +65,10 @@ export default function FindingDetail() {
     ["Cluster", f.cluster ? `${f.cluster.provider} ${f.cluster.name} (${f.cluster.location})` : "Not identified"],
     ["Issuer", f.issuer ?? "None"],
     ["Server", f.server ?? "None"],
+    ["Claims to be", who(f)],
     ["Expires", date(f.expires_at)],
-    ["Analyzed", date(f.created_at)],
+    ["First seen", date(f.created_at)],
+    ["Last seen", `${date(f.last_seen_at)} (seen ${f.times_seen} ${f.times_seen === 1 ? "time" : "times"})`],
     ["Fingerprint", f.fingerprint],
   ];
 
@@ -37,9 +77,16 @@ export default function FindingDetail() {
       <Link to="/findings" className="text-sm text-muted underline">All findings</Link>
       <div>
         <h1 className="mb-2 break-words text-2xl font-semibold">{title(f)}</h1>
-        <Badge value={f.status} />
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <Badge value={f.status} />
+          <ResolutionPicker key={f.id} finding={f} />
+        </div>
         {f.status === "possibly_live" && <p className="mt-1 text-sm text-muted">Revocation has not been checked.</p>}
       </div>
+      <Card>
+        <h2 className="mb-2 flex flex-wrap items-center gap-3 font-semibold">Risk <Badge value={f.risk} /></h2>
+        <ul className="list-disc pl-5 text-sm text-muted">{f.risk_reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+      </Card>
       <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
         <Card>
           <h2 className="mb-4 font-semibold">Facts</h2>

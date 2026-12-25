@@ -12,8 +12,16 @@ export type Finding = {
   ca_match: "matched" | "no_match" | "not_checked";
   status: "possibly_live" | "expired" | "unknown";
   owners: { name: string; confidence: "low" | "medium" | "high"; evidence: string[] }[];
+  identity: { kind: "service_account" | "user"; name: string; namespace: string; groups: string[] } | null;
+  risk: "low" | "medium" | "high" | "critical";
+  risk_reasons: string[];
+  resolution: Resolution;
+  times_seen: number;
   created_at: string;
+  last_seen_at: string;
 };
+
+export type Resolution = "open" | "reported" | "rotated";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false";
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api";
@@ -49,6 +57,18 @@ export const api = {
   },
   get: async (id: string): Promise<Finding> =>
     USE_MOCK ? mockOne(id) : request(`/findings/${encodeURIComponent(id)}/`),
+  setResolution: async (id: string, resolution: Resolution): Promise<Finding> => {
+    if (!USE_MOCK) {
+      return request(`/findings/${encodeURIComponent(id)}/`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resolution }),
+      });
+    }
+    const found = await mockOne(id);
+    found.resolution = resolution;
+    return found;
+  },
   report: async (id: string): Promise<{ text: string }> =>
     USE_MOCK
       ? { text: mockReport(await mockOne(id)) }

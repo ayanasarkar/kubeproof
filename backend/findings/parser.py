@@ -9,8 +9,11 @@ from urllib.parse import urlsplit, urlunsplit
 import jwt
 import yaml
 from cryptography import x509
+from cryptography.x509.oid import NameOID
 
 MAX_BYTES = 64 * 1024
+# Client certificate groups that mean "this user controls the whole cluster"
+ADMIN_GROUPS = ("system:masters", "kubeadm:cluster-admins")
 
 ISSUERS = [
     ("GKE", re.compile(r"^https://container\.googleapis\.com/v1/projects/(?P<project>[a-z0-9.:-]+)"
@@ -35,6 +38,51 @@ class Parsed:
     ca_pem: bytes | None = None
     expires_at: datetime | None = None
     cluster: dict | None = None
+    identity: dict | None = None  # who the credential says it is
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """Kubeconfigs never need YAML aliases, and a few of them can freeze a server."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise ParseError("YAML aliases are not allowed in a kubeconfig.")
+        return super().compose_node(parent, index)
+
+
+def label(value):
+    """A short printable string from untrusted input, or '' for anything else."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(c for c in value if c.isprintable())[:253]
+
+
+def _identity_from_claims(claims):
+    """Read the namespace and service account. These are claims, not proof."""
+    bound = claims.get("kubernetes.io")
+    bound = bound if isinstance(bound, dict) else {}
+    account = bound.get("serviceaccount")
+    account = account if isinstance(account, dict) else {}
+    namespace = label(bound.get("namespace") or claims.get("kubernetes.io/serviceaccount/namespace"))
+    name = label(account.get("name") or claims.get("kubernetes.io/serviceaccount/service-account.name"))
+    subject = label(claims.get("sub")).split(":")
+    if len(subject) == 4 and subject[:2] == ["system", "serviceaccount"]:
+        namespace, name = namespace or subject[2], name or subject[3]
+    if not (namespace or name):
+        return None
+    return {"kind": "service_account", "name": name, "namespace": namespace, "groups": []}
+
+
+def _identity_from_cert(cert):
+    """Kubernetes reads the user from CN and the groups from O."""
+    def values(oid):
+        return [label(a.value) for a in cert.subject.get_attributes_for_oid(oid)]
+
+    names = values(NameOID.COMMON_NAME)
+    groups = values(NameOID.ORGANIZATION_NAME)[:10]
+    if not (names or groups):
+        return None
+    return {"kind": "user", "name": names[0] if names else "", "namespace": "", "groups": groups}
 
 
 def cluster_from_issuer(issuer):
@@ -63,7 +111,7 @@ def _read_token(token):
             expires_at = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
         except (OverflowError, OSError, ValueError):
             raise ParseError("The token has an invalid expiry.") from None
-    return (issuer[:500] if isinstance(issuer, str) else None), expires_at
+    return (label(issuer)[:500] or None), expires_at, _identity_from_claims(claims)
 
 
 def _clean_url(url):
@@ -85,25 +133,33 @@ def _pick(items, name, key):
     return value if isinstance(value, dict) else {}
 
 
+def _text(value):
+    """Never call str() on YAML: a list or map there is not a valid kubeconfig."""
+    if not isinstance(value, str):
+        raise ParseError("The kubeconfig could not be read.")
+    return value
+
+
 def _read_kubeconfig(text, parsed):
     try:
-        config = yaml.safe_load(text)
+        config = yaml.load(text, Loader=_NoAliasLoader)  # a SafeLoader
         if not isinstance(config, dict) or not isinstance(config.get("clusters"), list):
             raise ParseError("Paste a service account token or a kubeconfig file.")
         context = _pick(config.get("contexts"), config.get("current-context"), "context")
         cluster = _pick(config.get("clusters"), context.get("cluster"), "cluster")
         user = _pick(config.get("users"), context.get("user"), "user")
         if cluster.get("server"):
-            parsed.server = _clean_url(str(cluster["server"]))
+            parsed.server = _clean_url(_text(cluster["server"]))
         if cluster.get("certificate-authority-data"):
-            parsed.ca_pem = base64.b64decode(str(cluster["certificate-authority-data"]))
+            parsed.ca_pem = base64.b64decode(_text(cluster["certificate-authority-data"]))
             x509.load_pem_x509_certificate(parsed.ca_pem)
         if isinstance(user.get("token"), str):
             parsed.token = user["token"].strip()
-            parsed.issuer, parsed.expires_at = _read_token(parsed.token)
+            parsed.issuer, parsed.expires_at, parsed.identity = _read_token(parsed.token)
         elif user.get("client-certificate-data"):
-            cert = x509.load_pem_x509_certificate(base64.b64decode(str(user["client-certificate-data"])))
+            cert = x509.load_pem_x509_certificate(base64.b64decode(_text(user["client-certificate-data"])))
             parsed.expires_at = cert.not_valid_after_utc
+            parsed.identity = _identity_from_cert(cert)
     except ParseError:
         raise
     except Exception:
@@ -119,7 +175,7 @@ def parse(credential):
     fingerprint = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
     if re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", text, re.ASCII):
         parsed = Parsed("sa_token", fingerprint, token=text)
-        parsed.issuer, parsed.expires_at = _read_token(text)
+        parsed.issuer, parsed.expires_at, parsed.identity = _read_token(text)
     else:
         parsed = Parsed("kubeconfig", fingerprint)
         _read_kubeconfig(text, parsed)

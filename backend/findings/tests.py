@@ -21,14 +21,17 @@ KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def make_token(key=KEY, issuer=ISSUER, hours=1):
+def make_token(key=KEY, issuer=ISSUER, hours=1, kid="test"):
     claims = {"iss": issuer, "sub": "system:serviceaccount:default:demo",
               "exp": datetime.now(timezone.utc) + timedelta(hours=hours)}
-    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test"})
+    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
 
 
-def make_cert(name, key, issuer_name=None, issuer_key=None, dns=None):
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+def make_cert(name, key, issuer_name=None, issuer_key=None, dns=None, group=None):
+    attributes = [x509.NameAttribute(NameOID.COMMON_NAME, name)]
+    if group:
+        attributes.insert(0, x509.NameAttribute(NameOID.ORGANIZATION_NAME, group))
+    subject = x509.Name(attributes)
     issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_name or name)])
     now = datetime.now(timezone.utc)
     builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
@@ -107,3 +110,66 @@ class AnalyzeTests(TestCase):
         self.assertIsNone(owner_domain("kubernetes.default.svc"))
         self.assertIsNone(owner_domain("10.0.0.1"))
         self.assertIsNone(owner_domain("kubernetes.default"))
+
+    def test_list_detail_and_report(self):
+        token = make_token()
+        pk = self.post(credential=token).json()["id"]
+        self.assertEqual([f["id"] for f in self.client.get("/api/findings/").json()], [pk])
+        response = self.client.get(f"/api/findings/{pk}/")
+        self.assertEqual(response.json()["identity"]["namespace"], "default")
+        self.assertEqual(response["Cache-Control"], "no-store")
+        text = self.client.get(f"/api/findings/{pk}/report/").json()["text"]
+        self.assertIn("staging-1", text)
+        self.assertIn("default/demo", text)
+        for part in token.split("."):
+            self.assertNotIn(part, text)
+
+    def test_missing_finding_is_json(self):
+        for url in ["/api/findings/999/", "/api/findings/999/report/"]:
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 404)
+            self.assertIn("error", response.json())
+
+    def test_same_credential_is_one_finding(self):
+        token = make_token()
+        first = self.post(credential=token).json()
+        self.client.patch(f"/api/findings/{first['id']}/", {"resolution": "reported"},
+                          content_type="application/json")
+        again = self.post(credential=token).json()
+        self.assertEqual((again["id"], again["times_seen"], again["resolution"]), (first["id"], 2, "reported"))
+        self.assertEqual(Finding.objects.count(), 1)
+
+    def test_bad_resolution(self):
+        pk = self.post(credential=make_token()).json()["id"]
+        for body in [{}, {"resolution": "deleted"}]:
+            response = self.client.patch(f"/api/findings/{pk}/", body, content_type="application/json")
+            self.assertEqual(response.status_code, 400)
+
+    def test_admin_certificate_is_critical(self):
+        cert = make_cert("kubernetes-admin", KEY, group="system:masters")
+        config = yaml.safe_dump({"clusters": [{"name": "c", "cluster": {"server": "https://10.0.0.1:6443"}}],
+                                 "users": [{"name": "u", "user": {
+                                     "client-certificate-data": base64.b64encode(cert).decode()}}]})
+        data = self.post(credential=config).json()
+        self.assertEqual(data["risk"], "critical")
+        self.assertEqual(data["identity"]["groups"], ["system:masters"])
+
+    def test_risk_levels(self):
+        self.assertEqual(self.post(credential=make_token()).json()["risk"], "high")
+        self.assertEqual(self.post(credential=make_token(hours=-1)).json()["risk"], "low")
+        self.assertEqual(self.post(credential=make_token(OTHER_KEY)).json()["risk"], "low")
+
+    def test_rotated_key_is_not_called_forged(self):
+        data = self.post(credential=make_token(kid="older-key")).json()
+        self.assertEqual(data["signature"], "not_checked")
+
+    def test_yaml_aliases_are_refused(self):
+        bomb = "a: &a [x,x]\nb: &b [*a,*a]\nclusters:\n- cluster:\n    server: *b\n"
+        response = self.post(credential=bomb)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("aliases", response.json()["error"])
+        nested = "clusters:\n- name: c\n  cluster:\n    server: [x]\n"
+        self.assertEqual(self.post(credential=nested).status_code, 400)
+
+    def test_certificate_name_cannot_add_report_lines(self):
+        self.assertIsNone(owner_domain("x.com\nrisk: none.com"))
