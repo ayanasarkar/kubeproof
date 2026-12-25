@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+*.kubeconfig
+kubeconfig
+*.pem
+*.key
+*.token
+jwks.json
+venv/
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+node_modules/
+dist/
