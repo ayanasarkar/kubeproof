@@ -6,7 +6,7 @@ from cryptography import x509
 
 # Domains that belong to a provider or to the cluster itself, not to the owner
 IGNORED = ("amazonaws.com", "azmk8s.io", "azure.com", "googleapis.com", "gke.goog",
-           "cluster.local", "svc", "local", "localhost", "internal")
+           "cluster.local", "svc", "kubernetes.default", "local", "localhost", "internal")
 TWO_PART_SUFFIXES = {"co.in", "org.in", "ac.in", "net.in", "co.uk", "org.uk", "com.au", "co.jp", "com.br"}
 LEVELS = {"low": 0, "medium": 1, "high": 2}
 
