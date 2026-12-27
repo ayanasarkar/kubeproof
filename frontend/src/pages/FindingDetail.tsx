@@ -8,10 +8,28 @@ import ReportPanel from "./ReportPanel";
 
 const date = (value: string | null) => (value ? new Date(value).toLocaleString() : "Not stated");
 
+const TYPES: Record<Finding["type"], string> = {
+  sa_token: "Service account token",
+  kubeconfig: "Kubeconfig",
+  eks_token: "EKS token",
+};
+
 function checks(f: Finding) {
   return [
-    { name: "Read offline", result: <span className="text-sm">{f.type === "sa_token" ? "Service account token" : "Kubeconfig"}</span> },
-    { name: "Token signature against public keys", result: <Badge value={f.signature} /> },
+    { name: "Read offline", result: <span className="text-sm">{TYPES[f.type]}</span> },
+    {
+      name: "Token signature against public keys",
+      result: (
+        <>
+          <Badge value={f.signature} />
+          {f.proof && (
+            <p className="mt-1 break-all font-mono text-xs text-muted">
+              key {f.proof.kid || "(none)"} · {f.proof.alg} · {f.proof.jwks_uri}
+            </p>
+          )}
+        </>
+      ),
+    },
     { name: "Server certificate against the CA", result: <Badge value={f.ca_match} /> },
     { name: "Owner guess", result: <span className="text-sm">{f.owners.length ? `${f.owners.length} found` : "No evidence"}</span> },
   ];
@@ -61,12 +79,16 @@ export default function FindingDetail() {
   if (error) return <ErrorState message={error} onRetry={retry} />;
   if (!f) return <Loader label="Loading finding" />;
 
+  const cluster = f.cluster
+    ? [f.cluster.provider, f.cluster.name, f.cluster.location && `(${f.cluster.location})`].filter(Boolean).join(" ")
+    : "Not identified";
   const facts: [string, string][] = [
-    ["Cluster", f.cluster ? `${f.cluster.provider} ${f.cluster.name} (${f.cluster.location})` : "Not identified"],
+    ["Cluster", cluster],
     ["Issuer", f.issuer ?? "None"],
     ["Server", f.server ?? "None"],
     ["Claims to be", who(f)],
     ["Expires", date(f.expires_at)],
+    ["Found at", f.sources.length ? f.sources.join("\n") : "Not given"],
     ["First seen", date(f.created_at)],
     ["Last seen", `${date(f.last_seen_at)} (seen ${f.times_seen} ${f.times_seen === 1 ? "time" : "times"})`],
     ["Fingerprint", f.fingerprint],
@@ -94,7 +116,7 @@ export default function FindingDetail() {
             {facts.map(([name, value]) => (
               <div key={name} className="sm:grid sm:grid-cols-[110px_1fr] sm:gap-4">
                 <dt className="text-sm text-muted">{name}</dt>
-                <dd className="break-all font-mono text-sm">{value}</dd>
+                <dd className="whitespace-pre-line break-all font-mono text-sm">{value}</dd>
               </div>
             ))}
           </dl>
@@ -108,13 +130,24 @@ export default function FindingDetail() {
           </ol>
         </Card>
       </div>
+      {f.limits.length > 0 && (
+        <Card>
+          <h2 className="mb-2 font-semibold">What KubeProof could not check</h2>
+          <ul className="list-disc pl-5 text-sm text-muted">{f.limits.map((n) => <li key={n}>{n}</li>)}</ul>
+        </Card>
+      )}
       <Card>
         <h2 className="mb-4 font-semibold">Likely owner</h2>
-        {f.owners.length === 0 ? <p className="text-sm text-muted">Unknown. There is not enough evidence to name an owner.</p> : (
+        {f.owners.length === 0 ? (
+          <p className="text-sm text-muted">
+            Unknown. There is not enough evidence to name an owner. Owners can <Link to="/registry" className="underline">register their clusters</Link> so leaks reach them.
+          </p>
+        ) : (
           <ul className="space-y-4">
             {f.owners.map((o) => (
               <li key={o.name}>
                 <p className="break-words font-semibold">{o.name} <span className="text-sm font-normal text-muted">{o.confidence} confidence</span></p>
+                {o.contact && <p className="break-all text-sm">Contact: {o.contact}</p>}
                 <ul className="mt-1 list-disc pl-5 text-sm text-muted">{o.evidence.map((e) => <li key={e}>{e}</li>)}</ul>
               </li>
             ))}

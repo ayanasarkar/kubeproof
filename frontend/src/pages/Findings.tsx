@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type Finding } from "../api";
 import { Badge, EmptyState, ErrorState, Loader } from "../components/ui";
 import { useLoad } from "../components/useLoad";
 
+// || not ??: an EKS token names its region but not its cluster, so name can be "".
 export const title = (f: Finding) =>
-  f.cluster?.name ?? f.owners[0]?.name ?? f.server ?? "Unidentified cluster";
+  f.cluster?.name || f.owners[0]?.name || f.server ||
+  (f.cluster ? `${f.cluster.provider} cluster in ${f.cluster.location}` : "Unidentified cluster");
 
 const searchable = (f: Finding) =>
   [title(f), f.issuer, f.server, f.fingerprint, ...f.owners.map((o) => o.name)].join(" ").toLowerCase();
@@ -15,7 +17,8 @@ const columns = "grid gap-2 md:grid-cols-[2fr_1fr_1fr_1fr_1fr] md:items-center m
 
 export default function Findings() {
   const { data, error, retry } = useLoad(api.list, "list");
-  const [query, setQuery] = useState("");
+  const [params] = useSearchParams(); // the landing page search lands here
+  const [query, setQuery] = useState(params.get("q") ?? "");
   const [status, setStatus] = useState("all");
 
   const rows = data?.filter(

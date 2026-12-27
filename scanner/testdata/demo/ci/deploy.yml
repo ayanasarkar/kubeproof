@@ -1,0 +1,9 @@
+name: deploy
+on: [push]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      KUBE_CONFIG_DATA: YXBpVmVyc2lvbjogdjEKa2luZDogQ29uZmlnCnByZWZlcmVuY2VzOiB7fQpjdXJyZW50LWNvbnRleHQ6IHN0YWdpbmcKY2x1c3RlcnM6Ci0gbmFtZTogc3RhZ2luZwogIGNsdXN0ZXI6CiAgICBzZXJ2ZXI6IGh0dHBzOi8vazhzLnN0YWdpbmcuZXhhbXBsZS1zaG9wLnRlc3Q6NjQ0Mwpjb250ZXh0czoKLSBuYW1lOiBzdGFnaW5nCiAgY29udGV4dDoKICAgIGNsdXN0ZXI6IHN0YWdpbmcKICAgIHVzZXI6IHN0YWdpbmcKdXNlcnM6Ci0gbmFtZTogc3RhZ2luZwogIHVzZXI6CiAgICB0b2tlbjoga3Atc2FtcGxlLXN0YXRpYy10b2tlbi0zZjlhMmM3MWU0Cg==
+    steps:
+      - run: kubectl apply -f k8s/

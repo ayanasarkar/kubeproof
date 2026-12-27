@@ -1,59 +1,15 @@
 import base64
 import json
-import tempfile
-from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-import jwt
 import yaml
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
-from django.core.cache import cache
-from django.test import TestCase, override_settings
 
 from .models import Finding
 from .scoring import owner_domain
-
-ISSUER = "https://container.googleapis.com/v1/projects/demo-test/locations/asia-south1/clusters/staging-1"
-KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+from .testutil import KEY, OTHER_KEY, KubeProofTestCase, key_pem, make_cert, make_token
 
 
-def make_token(key=KEY, issuer=ISSUER, hours=1, kid="test"):
-    claims = {"iss": issuer, "sub": "system:serviceaccount:default:demo",
-              "exp": datetime.now(timezone.utc) + timedelta(hours=hours)}
-    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
-
-
-def make_cert(name, key, issuer_name=None, issuer_key=None, dns=None, group=None):
-    attributes = [x509.NameAttribute(NameOID.COMMON_NAME, name)]
-    if group:
-        attributes.insert(0, x509.NameAttribute(NameOID.ORGANIZATION_NAME, group))
-    subject = x509.Name(attributes)
-    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_name or name)])
-    now = datetime.now(timezone.utc)
-    builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
-               .public_key(key.public_key()).serial_number(x509.random_serial_number())
-               .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1)))
-    if dns:
-        builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(dns)]), critical=False)
-    cert = builder.sign(issuer_key or key, hashes.SHA256())
-    return cert.public_bytes(serialization.Encoding.PEM)
-
-
-class AnalyzeTests(TestCase):
-    def setUp(self):
-        cache.clear()
-        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
-        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-        json.dump({"keys": [{**jwk, "kid": "test"}]}, handle)
-        handle.close()
-        override = override_settings(LOCAL_JWKS_FILE=handle.name, LOCAL_JWKS_ISSUER=ISSUER)
-        override.enable()
-        self.addCleanup(override.disable)
-
+class AnalyzeTests(KubeProofTestCase):
     def post(self, **body):
         return self.client.post("/api/analyze/", body, content_type="application/json")
 
@@ -149,7 +105,8 @@ class AnalyzeTests(TestCase):
         cert = make_cert("kubernetes-admin", KEY, group="system:masters")
         config = yaml.safe_dump({"clusters": [{"name": "c", "cluster": {"server": "https://10.0.0.1:6443"}}],
                                  "users": [{"name": "u", "user": {
-                                     "client-certificate-data": base64.b64encode(cert).decode()}}]})
+                                     "client-certificate-data": base64.b64encode(cert).decode(),
+                                     "client-key-data": base64.b64encode(key_pem(KEY)).decode()}}]})
         data = self.post(credential=config).json()
         self.assertEqual(data["risk"], "critical")
         self.assertEqual(data["identity"]["groups"], ["system:masters"])

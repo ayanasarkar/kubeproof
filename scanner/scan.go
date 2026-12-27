@@ -1,72 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 )
 
-const (
-	maxFileSize       = 1 << 20   // 1 MB
-	maxKubeconfigSize = 64 * 1024 // same limit as the backend
-)
+const maxFileSize = 1 << 20 // 1 MB
 
-var (
-	jwtPattern    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	clustersLine  = regexp.MustCompile(`(?m)^clusters:`)
-	usersLine     = regexp.MustCompile(`(?m)^users:`)
-	secretInUsers = regexp.MustCompile(`(?m)^\s*(token|client-key-data):\s*\S`)
-	skipDirs      = map[string]bool{".git": true, "node_modules": true, "venv": true, ".venv": true, "__pycache__": true}
-)
-
-// Finding describes a leaked credential without exposing it.
-type Finding struct {
-	File        string `json:"file"`
-	Line        int    `json:"line"`
-	Type        string `json:"type"`
-	Fingerprint string `json:"fingerprint"`
-	Issuer      string `json:"issuer,omitempty"`
-	Expired     bool   `json:"expired"`
-
-	secret string // never printed or serialized
-}
-
-func fingerprint(secret string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(secret)))
-}
-
-// readToken decodes the claims without verifying and keeps only Kubernetes tokens.
-func readToken(token string) (issuer string, expired, ok bool) {
-	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
-	if err != nil {
-		return "", false, false
-	}
-	var claims map[string]any
-	if json.Unmarshal(payload, &claims) != nil {
-		return "", false, false
-	}
-	issuer, _ = claims["iss"].(string)
-	subject, _ := claims["sub"].(string)
-	_, hasKube := claims["kubernetes.io"]
-	if !hasKube && issuer != "kubernetes/serviceaccount" && !strings.HasPrefix(subject, "system:serviceaccount:") {
-		return "", false, false
-	}
-	if exp, isNumber := claims["exp"].(float64); isNumber {
-		expired = time.Unix(int64(exp), 0).Before(time.Now())
-	}
-	return issuer, expired, true
-}
+var skipDirs = map[string]bool{".git": true, "node_modules": true, "venv": true, ".venv": true, "__pycache__": true}
 
 // decode handles UTF-16, which Windows PowerShell 5.1 writes by default.
 func decode(data []byte) (string, bool) {
@@ -83,43 +31,68 @@ func decode(data []byte) (string, bool) {
 	return strings.TrimPrefix(string(data), "\ufeff"), true
 }
 
-func scanText(path, text string) []Finding {
-	if len(text) <= maxKubeconfigSize && clustersLine.MatchString(text) &&
-		usersLine.MatchString(text) && secretInUsers.MatchString(text) {
-		secret := strings.TrimSpace(text)
-		return []Finding{{File: path, Line: 1, Type: "kubeconfig", Fingerprint: fingerprint(secret), secret: secret}}
+// ignoreList holds path prefixes from a .kubeproofignore file, one per line,
+// relative to the scanned folder, with / between folders. Lines starting with # are notes.
+type ignoreList []string
+
+func readIgnoreFile(path string) (ignoreList, error) {
+	file, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	var found []Finding
-	seen := map[string]bool{}
-	for _, at := range jwtPattern.FindAllStringIndex(text, -1) {
-		token := text[at[0]:at[1]]
-		issuer, expired, ok := readToken(token)
-		if !ok || seen[token] {
-			continue
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var list ignoreList
+	lines := bufio.NewScanner(file)
+	for lines.Scan() {
+		entry := strings.Trim(strings.TrimSpace(lines.Text()), "/")
+		if entry != "" && !strings.HasPrefix(entry, "#") {
+			list = append(list, entry)
 		}
-		seen[token] = true
-		found = append(found, Finding{
-			File: path, Line: 1 + strings.Count(text[:at[0]], "\n"), Type: "sa_token",
-			Fingerprint: fingerprint(token), Issuer: issuer, Expired: expired, secret: token,
-		})
 	}
-	return found
+	return list, lines.Err()
+}
+
+func (list ignoreList) matches(rel string) bool {
+	for _, entry := range list {
+		if rel == entry || strings.HasPrefix(rel, entry+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // scanDir returns the findings and the number of files it could not check.
-func scanDir(root string) (found []Finding, skipped int, err error) {
+// File paths in findings are relative to root, with / between folders.
+func scanDir(root, ignoreName string) (found []Finding, skipped int, err error) {
 	if _, err := os.Stat(root); err != nil {
 		return nil, 0, err
+	}
+	var ignore ignoreList
+	if ignoreName != "" {
+		if ignore, err = readIgnoreFile(filepath.Join(root, ignoreName)); err != nil {
+			return nil, 0, err
+		}
 	}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			skipped++
 			return nil
 		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
 		if entry.IsDir() {
-			if path != root && skipDirs[entry.Name()] {
+			if path != root && (skipDirs[entry.Name()] || ignore.matches(rel)) {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		if ignore.matches(rel) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -133,7 +106,10 @@ func scanDir(root string) (found []Finding, skipped int, err error) {
 			return nil
 		}
 		if text, ok := decode(data); ok {
-			found = append(found, scanText(path, text)...)
+			if rel == "." {
+				rel = filepath.Base(path) // root was a single file
+			}
+			found = append(found, scanText(rel, text)...)
 		}
 		return nil
 	})

@@ -4,6 +4,7 @@ import Analyze from "./pages/Analyze";
 import FindingDetail from "./pages/FindingDetail";
 import Findings from "./pages/Findings";
 import Landing from "./pages/Landing";
+import Registry from "./pages/Registry";
 
 export default function App() {
   return (
@@ -13,6 +14,7 @@ export default function App() {
         <Route path="/analyze" element={<Analyze />} />
         <Route path="/findings" element={<Findings />} />
         <Route path="/findings/:id" element={<FindingDetail />} />
+        <Route path="/registry" element={<Registry />} />
       </Route>
       <Route path="*" element={<Landing />} />
     </Routes>

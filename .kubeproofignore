@@ -1,0 +1,3 @@
+# Paths kubeproof-scan skips in this repo. Every credential in them is invented or expired.
+backend/findings/samples
+scanner/testdata

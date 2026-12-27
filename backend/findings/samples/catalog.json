@@ -1,0 +1,50 @@
+[
+  {
+    "id": "gke-expired",
+    "file": "gke-expired.txt",
+    "title": "Expired GKE token",
+    "shows": "A real token from our test cluster. The signature is verified with Google's public keys, but it is dead."
+  },
+  {
+    "id": "gke-forged",
+    "file": "gke-forged.txt",
+    "title": "Forged GKE token",
+    "shows": "Looks like it is from our test cluster, but the signature does not match its public keys."
+  },
+  {
+    "id": "admin-kubeconfig",
+    "file": "admin-kubeconfig.txt",
+    "title": "Admin kubeconfig",
+    "shows": "A client certificate in system:masters. Kubernetes cannot revoke it, so it is critical."
+  },
+  {
+    "id": "legacy-token",
+    "file": "legacy-token.txt",
+    "title": "Legacy token in kube-system",
+    "shows": "No public keys exist for these, so KubeProof says it cannot check the signature."
+  },
+  {
+    "id": "static-token-kubeconfig",
+    "file": "static-token-kubeconfig.txt",
+    "title": "Static token kubeconfig",
+    "shows": "An unsigned token with no expiry. Nothing to check it against without using it."
+  },
+  {
+    "id": "eks-cli-kubeconfig",
+    "file": "eks-cli-kubeconfig.txt",
+    "title": "kubeconfig from the aws CLI",
+    "shows": "No secret inside, but the file names the AWS account and cluster."
+  },
+  {
+    "id": "kind-kubeconfig",
+    "file": "kind-kubeconfig.txt",
+    "title": "kind cluster on 127.0.0.1",
+    "shows": "An admin key for a test cluster on someone's laptop: low risk."
+  },
+  {
+    "id": "old-eks-token",
+    "file": "old-eks-token.txt",
+    "title": "Old EKS token",
+    "shows": "EKS tokens die 15 minutes after they are made. KubeProof reads the date without using it."
+  }
+]

@@ -1,12 +1,14 @@
 // Sample data. Every name and value here is invented.
-import type { Finding } from "./api";
+import type { Finding, Registration, Sample } from "./api";
+
+type Base = Omit<Finding, "limits" | "proof" | "sources">;
 
 const gke = (project: string, name: string) => ({
   issuer: `https://container.googleapis.com/v1/projects/${project}/locations/asia-south1/clusters/${name}`,
   cluster: { provider: "GKE", project, location: "asia-south1", name },
 });
 
-export const mockFindings: Finding[] = [
+const base: Base[] = [
   {
     id: 1, type: "sa_token", fingerprint: "9f2c41d07a5be318".repeat(4), ...gke("demo-shop-test", "staging-1"),
     server: null, expires_at: "2030-01-01T00:00:00Z", signature: "verified", ca_match: "not_checked",
@@ -47,6 +49,31 @@ export const mockFindings: Finding[] = [
     risk_reasons: ["The signature does not match the issuer's keys, so it is likely altered or forged."],
     created_at: "2026-12-24T12:45:00Z", last_seen_at: "2026-12-24T12:45:00Z",
   },
+];
+
+const REVOCATION = "Whether it has been revoked, and what it is allowed to do, were not checked: that would mean using it.";
+
+export const mockFindings: Finding[] = base.map((f) => ({
+  ...f,
+  limits: f.signature === "verified" || f.ca_match === "matched" ? [REVOCATION] : [
+    "The issuer's public keys could not be fetched, so the signature was not checked.",
+    REVOCATION,
+  ],
+  proof: f.signature === "not_checked" || !f.issuer ? null : {
+    issuer: f.issuer, jwks_uri: `${f.issuer}/jwks`, kid: "sample-key-1", alg: "RS256", checked_at: f.last_seen_at,
+  },
+  sources: [`github.com/example/app@1a2b3c/deploy/ci-${f.id}.env:4`],
+}));
+
+export const mockSamples: Sample[] = [
+  { id: "admin-kubeconfig", title: "Admin kubeconfig", shows: "A client certificate in system:masters.", credential: "sample" },
+  { id: "eks-cli-kubeconfig", title: "kubeconfig from the aws CLI", shows: "No secret inside.", credential: "sample" },
+];
+
+export const mockRegistry: Registration[] = [
+  { id: 1, owner_name: "Example Shop", contact: "security@example.com", method: "token",
+    issuer: "https://container.googleapis.com/v1/projects/demo-shop-test/locations/asia-south1/clusters/staging-1",
+    ca_fingerprint: null, created_at: "2026-12-25T09:00:00Z" },
 ];
 
 export function mockReport(f: Finding) {

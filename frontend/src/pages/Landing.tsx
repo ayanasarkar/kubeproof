@@ -10,6 +10,7 @@ import { Scramble } from "../landing/motion";
 import { Checks, Compare, Developers, Faq, Product, Report, Roadmap } from "../landing/Sections";
 import { heading, Logo, orange, outline, wrap } from "../landing/shared";
 import Specimen from "../landing/Specimen";
+import Trace from "../landing/Trace";
 
 export default function Landing() {
   // play: intro only. exit: the page appears behind the leaving intro. done: page only.
@@ -48,7 +49,7 @@ export default function Landing() {
         {/* the hero runs edge to edge so its texture can too */}
         <div className="relative isolate border-b-2 border-ink">
           <Dither />
-          <section className={`${wrap} grid items-center gap-6 pt-14 pb-28 lg:grid-cols-[1.05fr_0.95fr] lg:pt-20 lg:pb-40`}>
+          <section className={`${wrap} grid items-center gap-6 pt-28 pb-28 lg:grid-cols-[1.05fr_0.95fr] lg:pt-32 lg:pb-40`}>
             <div className="relative">
               <h1 className={`text-[55px] leading-[1.05] sm:text-[88px] xl:text-[99px] ${heading}`}>
                 <Scramble text="Whose" duration={450} /><br /><Scramble text="cluster" duration={750} /><br /><span className="whitespace-nowrap"><Scramble text="is this?" duration={1050} /><span className="caret ml-2 inline-block h-[0.7em] w-[0.4em] bg-accent" aria-hidden="true" /></span>
@@ -65,6 +66,8 @@ export default function Landing() {
             <HeroPixels />
           </section>
         </div>
+
+        <Trace />
 
         <div className={`${wrap} pt-16`}>
           <Specimen />

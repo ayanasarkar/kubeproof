@@ -22,6 +22,9 @@ class Finding(models.Model):
     identity = models.JSONField(null=True, blank=True)
     risk = models.CharField(max_length=8, default="medium")
     risk_reasons = models.JSONField(default=list, blank=True)
+    limits = models.JSONField(default=list, blank=True)  # what could not be checked, and why
+    proof = models.JSONField(null=True, blank=True)  # how to re-check the signature result
+    sources = models.JSONField(default=list, blank=True)  # where it was found
     resolution = models.CharField(max_length=8, choices=Resolution.choices, default=Resolution.OPEN)
     times_seen = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -29,3 +32,34 @@ class Finding(models.Model):
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+
+class RegisteredCluster(models.Model):
+    """A cluster whose owner proved control of it, so leaks can be routed to them.
+
+    account is the SSOJet user who registered it ("" when sign-in is off): only they
+    see it in their list or can remove it. Matching leaks to owners uses every entry.
+    """
+
+    class Method(models.TextChoices):
+        TOKEN = "token"  # a token from the cluster, made for a KubeProof code
+        CERTIFICATE = "certificate"  # a certificate signed by the cluster's CA
+
+    account = models.CharField(max_length=255, default="", blank=True, db_index=True)
+    owner_name = models.CharField(max_length=120)
+    contact = models.CharField(max_length=254)
+    method = models.CharField(max_length=12, choices=Method.choices)
+    issuer = models.TextField(null=True, blank=True, db_index=True)
+    ca_fingerprint = models.CharField(max_length=64, null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class RegistrationChallenge(models.Model):
+    """A one-time code the owner puts into their proof. It ties the proof to this request."""
+
+    account = models.CharField(max_length=255, default="", blank=True)
+    nonce = models.CharField(max_length=32, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
