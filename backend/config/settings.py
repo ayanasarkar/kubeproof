@@ -1,18 +1,27 @@
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
+if os.getenv("KUBEPROOF_NO_DOTENV") != "1":  # tests that start a fresh server use their own settings
+    load_dotenv(BASE_DIR / ".env")
 
 
 def env_list(name, default=""):
     return [v.strip() for v in os.getenv(name, default).split(",") if v.strip()]
 
 
-SECRET_KEY = os.environ.get("SECRET_KEY") or "dev-only-not-for-production"
-DEBUG = os.getenv("DEBUG") == "1"
+# PRODUCTION=1 on the deployed server: a real SECRET_KEY and sign-in are required, HTTPS is assumed.
+PRODUCTION = os.getenv("PRODUCTION") == "1"
+DEBUG = os.getenv("DEBUG") == "1" and not PRODUCTION
+SECRET_KEY = os.environ.get("SECRET_KEY") or ""
+if not SECRET_KEY:
+    if PRODUCTION:
+        raise ImproperlyConfigured("Set SECRET_KEY: a long random string, kept secret.")
+    SECRET_KEY = "dev-only-not-for-production"
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 
 INSTALLED_APPS = ["rest_framework", "corsheaders", "findings"]
@@ -26,17 +35,55 @@ ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 CORS_ALLOWED_ORIGINS = env_list("CORS_ORIGINS", "http://localhost:5173")
 
-if os.getenv("DB_NAME"):
-    DATABASES = {"default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ["DB_NAME"],
-        "USER": os.getenv("DB_USER", "postgres"),
-        "PASSWORD": os.getenv("DB_PASSWORD", ""),
-        "HOST": os.getenv("DB_HOST", "localhost"),
-        "PORT": os.getenv("DB_PORT", "5432"),
-    }}
-else:
-    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+# The website's address: where SSOJet sends people back after sign-in, and the links in alerts.
+APP_BASE_URL = os.getenv("APP_BASE_URL", "").strip()
+
+# Sign-in with SSOJet: off when nothing is set. A half-filled setup stops the server,
+# so it can never run open by mistake.
+_sso = {name: os.getenv(name, "").strip() for name in
+        ("SSOJET_DOMAIN", "SSOJET_CLIENT_ID", "SSOJET_CLIENT_SECRET", "SSOJET_SESSION_KEY")}
+SSOJET = None
+if any(_sso.values()):
+    if not all(_sso.values()):
+        missing = ", ".join(name for name, value in _sso.items() if not value)
+        raise ImproperlyConfigured(f"SSOJet sign-in is half set up. Missing in backend/.env: {missing}")
+    SSOJET = {
+        "DOMAIN": _sso["SSOJET_DOMAIN"],
+        "CLIENT_ID": _sso["SSOJET_CLIENT_ID"],
+        "CLIENT_SECRET": _sso["SSOJET_CLIENT_SECRET"],
+        "SESSION_SECRETS": [_sso["SSOJET_SESSION_KEY"]],
+        "APP_BASE_URL": APP_BASE_URL or "http://localhost:5173",
+    }
+    if os.getenv("SSOJET_ISSUER"):
+        SSOJET["ISSUER"] = os.environ["SSOJET_ISSUER"]
+    MIDDLEWARE.append("ssojet.django.middleware.SSOJetMiddleware")
+
+if PRODUCTION:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", "1") == "1"
+    if not SSOJET and os.getenv("ALLOW_NO_SIGN_IN") != "1":
+        raise ImproperlyConfigured("Set the SSOJET_* variables for a public server, "
+                                   "or ALLOW_NO_SIGN_IN=1 for a private demo.")
+    if SSOJET and not APP_BASE_URL.startswith("https://"):
+        raise ImproperlyConfigured("Set APP_BASE_URL to the site's https:// address, for the sign-in redirect.")
+
+
+def _database():
+    if url := os.getenv("DATABASE_URL"):  # what most hosts give you
+        parts = urlsplit(url)
+        if parts.scheme not in ("postgres", "postgresql"):
+            raise ImproperlyConfigured("DATABASE_URL must be a postgres:// URL.")
+        return {"ENGINE": "django.db.backends.postgresql", "NAME": parts.path.lstrip("/"),
+                "USER": unquote(parts.username or ""), "PASSWORD": unquote(parts.password or ""),
+                "HOST": parts.hostname or "", "PORT": str(parts.port or 5432)}
+    if os.getenv("DB_NAME"):
+        return {"ENGINE": "django.db.backends.postgresql", "NAME": os.environ["DB_NAME"],
+                "USER": os.getenv("DB_USER", "postgres"), "PASSWORD": os.getenv("DB_PASSWORD", ""),
+                "HOST": os.getenv("DB_HOST", "localhost"), "PORT": os.getenv("DB_PORT", "5432")}
+    return {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}
+
+
+DATABASES = {"default": _database()}
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
@@ -44,15 +91,21 @@ TIME_ZONE = "UTC"
 DATA_UPLOAD_MAX_MEMORY_SIZE = 200_000
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    "DEFAULT_AUTHENTICATION_CLASSES": [],  # sign-in is SSOJet's session cookie, see findings/auth.py
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "UNAUTHENTICATED_USER": None,
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle"],
-    "DEFAULT_THROTTLE_RATES": {"anon": "300/min", "analyze": "60/min"},
+    "DEFAULT_THROTTLE_CLASSES": ["findings.throttles.Throttle"],
+    "DEFAULT_THROTTLE_RATES": {"anon": "300/min", "analyze": "60/min", "registry": "20/min"},
+    # Behind a host's proxy, set NUM_PROXIES=1 so rate limits use the real client address
+    "NUM_PROXIES": int(os.environ["NUM_PROXIES"]) if os.getenv("NUM_PROXIES") else None,
     "EXCEPTION_HANDLER": "findings.http.errors",
 }
+
+# n8n alerts for new high and critical findings
+N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
+N8N_WEBHOOK_SECRET = os.getenv("N8N_WEBHOOK_SECRET", "")
 
 ALLOWED_TEST_HOSTS = env_list("ALLOWED_TEST_HOSTS")
 LOCAL_JWKS_FILE = os.getenv("LOCAL_JWKS_FILE", "")

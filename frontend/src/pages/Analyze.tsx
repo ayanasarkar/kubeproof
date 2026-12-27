@@ -1,10 +1,37 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { api, type Sample } from "../api";
 import { Button, Card, ErrorState, Loader } from "../components/ui";
+import { useLoad } from "../components/useLoad";
 
 // Same limit as the backend (64 KB).
 const MAX_BYTES = 64 * 1024;
+
+function Samples({ onPick, disabled }: { onPick: (sample: Sample) => void; disabled: boolean }) {
+  const { data, error, retry } = useLoad(api.samples, "samples");
+  if (error) return <ErrorState message={error} onRetry={retry} />;
+  if (!data) return <Loader label="Loading samples" />;
+  if (data.length === 0) return null;
+  return (
+    <Card>
+      <h2 className="font-pixel text-lg">Try a sample</h2>
+      <p className="mt-1 text-sm text-muted">
+        No leaked key at hand? Each sample is invented or already expired, and each one gives a different answer.
+      </p>
+      <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+        {data.map((sample) => (
+          <li key={sample.id}>
+            <button type="button" disabled={disabled} onClick={() => onPick(sample)}
+              className="h-full w-full border-2 border-line bg-bg p-3 text-left hover:border-accent disabled:opacity-50">
+              <span className="block font-pixel text-sm">{sample.title}</span>
+              <span className="mt-1 block text-sm text-muted">{sample.shows}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
 
 // The pasted text is a secret. It lives only in this component's memory:
 // never in localStorage, the URL or the console.
@@ -33,11 +60,11 @@ export default function Analyze() {
     }
   }
 
-  async function analyze() {
+  async function analyze(credential: string, source?: string) {
     setLoading(true);
     setError("");
     try {
-      const finding = await api.analyze(text);
+      const finding = await api.analyze(credential, source);
       setText("");
       navigate(`/findings/${finding.id}`);
     } catch (e) {
@@ -57,7 +84,7 @@ export default function Analyze() {
       <h1 className="font-pixel text-2xl">Analyze</h1>
       <Card>
         <label htmlFor="credential" className="block text-sm text-muted">
-          Paste a service account token or a kubeconfig. KubeProof does not log in with it or save it.
+          Paste a service account token, an EKS token or a kubeconfig. KubeProof does not log in with it or save it.
         </label>
         <textarea
           id="credential"
@@ -74,7 +101,7 @@ export default function Analyze() {
         />
         <input ref={fileInput} type="file" onChange={readFile} className="hidden" />
         <div className="mt-4 flex flex-wrap gap-3">
-          <Button onClick={analyze} disabled={loading || !text.trim()}>Analyze</Button>
+          <Button onClick={() => analyze(text)} disabled={loading || !text.trim()}>Analyze</Button>
           <Button variant="secondary" onClick={() => fileInput.current?.click()} disabled={loading}>
             Choose file
           </Button>
@@ -82,6 +109,7 @@ export default function Analyze() {
       </Card>
       {loading && <Loader label="Analyzing the credential" />}
       {error && <ErrorState message={error} onRetry={startAgain} />}
+      <Samples disabled={loading} onPick={(s) => analyze(s.credential, `sample: ${s.title}`)} />
     </div>
   );
 }

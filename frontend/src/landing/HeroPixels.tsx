@@ -45,6 +45,7 @@ export default function HeroPixels() {
     let frame = 0;
     let visible = false;
     let pointer: { x: number; y: number } | null = null;
+    let burst: { x: number; y: number; at: number } | null = null; // a click scatters the pixels
     const pictures = SCENES.map((s) => s.draw());
     const dots: Dot[] = Array.from({ length: COUNT }, (_, i) => ({
       x: -20, y: -20, fromX: -20, fromY: -20, alpha: FAINT, fromAlpha: FAINT, cell: null, fx: noise(i), fy: noise(i + 0.5), c: 0, fromC: 0, delay: 0,
@@ -63,6 +64,7 @@ export default function HeroPixels() {
       const size = cell - Math.max(1, Math.round(cell * 0.18));
 
       pen.clearRect(0, 0, w, h);
+      const near: [number, number][] = []; // loose pixels close to the pointer
       dots.forEach((dot, i) => {
         const t = reducedMotion() ? 1 : Math.max(0, Math.min(1, (time - started - dot.delay) / MOVE_MS));
         const toX = dot.cell ? left + dot.cell.x * cell : dot.fx * w;
@@ -81,6 +83,16 @@ export default function HeroPixels() {
             y += Math.round(((dy / gap) * (100 - gap)) / 2 / cell) * cell;
           }
         }
+        if (burst) {
+          const age = (time - burst.at) / 700;
+          const dx = x - burst.x;
+          const dy = y - burst.y;
+          const gap = Math.hypot(dx, dy) || 1;
+          const wave = age < 1 ? Math.max(0, 1 - Math.abs(gap - age * 520) / 60) : 0;
+          x += Math.round(((dx / gap) * wave * 40) / cell) * cell;
+          y += Math.round(((dy / gap) * wave * 40) / cell) * cell;
+        }
+        if (pointer && !dot.cell && Math.hypot(x - pointer.x, y - pointer.y) < 150 && near.length < 28) near.push([x, y]);
         // squares only turn solid on their way into a picture, so the background never flashes
         dot.alpha = dot.fromAlpha + ((dot.cell ? 1 : FAINT) - dot.fromAlpha) * ease(t);
         const loose = !dot.cell && t === 1;
@@ -90,6 +102,20 @@ export default function HeroPixels() {
         pen.fillStyle = colors[t < 0.5 ? dot.fromC : dot.c]; // recolour halfway there
         pen.fillRect(x, y, side, side);
       });
+
+      // near the pointer the loose pixels wire up into a little network, like nodes in a cluster
+      const wire = (x1: number, y1: number, x2: number, y2: number) => {
+        const steps = Math.floor(Math.hypot(x2 - x1, y2 - y1) / 7);
+        for (let s = 1; s < steps; s++) pen.fillRect(Math.round(x1 + ((x2 - x1) * s) / steps), Math.round(y1 + ((y2 - y1) * s) / steps), 2, 2);
+      };
+      pen.fillStyle = colors[1];
+      near.forEach(([x, y], i) => {
+        pen.globalAlpha = 0.55;
+        pen.fillRect(x - 1, y - 1, 6, 6);
+        pen.globalAlpha = 0.24;
+        near.slice(i + 1).forEach(([ox, oy]) => Math.hypot(ox - x, oy - y) < 85 && wire(x, y, ox, oy));
+      });
+      pen.globalAlpha = 1;
     };
 
     const loop = (time: number) => {
@@ -132,6 +158,11 @@ export default function HeroPixels() {
       pointer = { x: event.clientX - around.left, y: event.clientY - around.top };
       redraw();
     };
+    const press = (event: PointerEvent) => {
+      const around = canvas.getBoundingClientRect();
+      burst = { x: event.clientX - around.left, y: event.clientY - around.top, at: performance.now() };
+      redraw();
+    };
     const leave = () => {
       pointer = null;
       redraw();
@@ -149,6 +180,7 @@ export default function HeroPixels() {
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     host.addEventListener("pointermove", move);
     host.addEventListener("pointerleave", leave);
+    host.addEventListener("pointerdown", press);
     resize();
     // start as background, so the first picture assembles on screen
     dots.forEach((dot) => {
@@ -163,6 +195,7 @@ export default function HeroPixels() {
       theme.disconnect();
       host.removeEventListener("pointermove", move);
       host.removeEventListener("pointerleave", leave);
+      host.removeEventListener("pointerdown", press);
     };
   }, []);
 

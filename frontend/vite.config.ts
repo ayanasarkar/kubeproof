@@ -4,5 +4,10 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  server: { port: 5173, strictPort: true },
+  server: {
+    port: 5173,
+    strictPort: true,
+    // Lets the sign-in cookie work: the browser sees one address for the app and the backend.
+    proxy: { "/auth": "http://127.0.0.1:8000", "/api": "http://127.0.0.1:8000" },
+  },
 });

@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 from cryptography import x509
 
+from . import registry
+
 # Domains that belong to a provider or to the cluster itself, not to the owner
 IGNORED = ("amazonaws.com", "azmk8s.io", "azure.com", "googleapis.com", "gke.goog",
            "cluster.local", "svc", "kubernetes.default", "local", "localhost", "internal")
@@ -30,17 +32,25 @@ def owner_domain(host):
 def score(parsed, signature, ca_result, cert, live):
     owners = {}
 
-    def add(name, confidence, evidence):
+    def add(name, confidence, evidence, contact=None):
         entry = owners.setdefault(name, {"name": name, "confidence": confidence, "evidence": []})
         if LEVELS[confidence] > LEVELS[entry["confidence"]]:
             entry["confidence"] = confidence
+        if contact:
+            entry["contact"] = contact
         entry["evidence"].append(evidence)
 
+    for name, contact, confidence, evidence in registry.owners_for(parsed, signature, ca_result, live):
+        add(name, confidence, evidence, contact)
+
     cluster = parsed.cluster
-    if cluster and cluster["provider"] == "GKE":
+    if cluster and cluster["provider"] == "GKE" and not parsed.cluster_from_names:
         verified = signature == "verified"
         add(f"GCP project {cluster['project']}", "medium" if verified else "low",
             "Project ID in the token issuer" + (" (signature verified)" if verified else " (not verified)"))
+
+    for name, evidence in parsed.hints:  # names written in the file: never more than low
+        add(name, "low", evidence + " (not verified)")
 
     if cert is not None and ca_result == "matched":
         try:

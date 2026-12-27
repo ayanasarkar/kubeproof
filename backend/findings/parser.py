@@ -1,10 +1,12 @@
 """Read a token or kubeconfig offline. Nothing here touches the network."""
 import base64
+import binascii
 import hashlib
+import ipaddress
 import re
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from urllib.parse import urlsplit, urlunsplit
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import jwt
 import yaml
@@ -14,6 +16,9 @@ from cryptography.x509.oid import NameOID
 MAX_BYTES = 64 * 1024
 # Client certificate groups that mean "this user controls the whole cluster"
 ADMIN_GROUPS = ("system:masters", "kubeadm:cluster-admins")
+LEGACY_ISSUER = "kubernetes/serviceaccount"
+# EKS accepts its tokens for 15 minutes after they were signed
+EKS_TOKEN_LIFETIME = timedelta(minutes=15)
 
 ISSUERS = [
     ("GKE", re.compile(r"^https://container\.googleapis\.com/v1/projects/(?P<project>[a-z0-9.:-]+)"
@@ -23,6 +28,23 @@ ISSUERS = [
                        r"(?P<project>[0-9a-f-]+)/(?P<name>[0-9a-f-]+)/$")),
 ]
 
+# Names that cloud CLIs write into kubeconfigs. They are claims, not proof.
+EKS_ARN = re.compile(r"arn:aws:eks:(?P<location>[a-z0-9-]+):(?P<project>\d{12}):cluster/(?P<name>[A-Za-z0-9_-]+)")
+IAM_ARN = re.compile(r"arn:aws:iam::(?P<account>\d{12}):")
+GKE_CONTEXT = re.compile(r"^gke_(?P<project>[a-z][a-z0-9-]{4,28}[a-z0-9])_(?P<location>[a-z0-9-]+)_(?P<name>[a-z0-9-]+)$")
+EKS_HOST = re.compile(r"\.(?P<location>[a-z]{2}(?:-[a-z]+)+-\d)\.eks\.amazonaws\.com$")
+AKS_HOST = re.compile(r"\.(?:hcp|privatelink)\.(?P<location>[a-z0-9]+)\.azmk8s\.io$")
+
+BOOTSTRAP_TOKEN = re.compile(r"[a-z0-9]{6}\.[a-z0-9]{16}")
+JWT_SHAPE = re.compile(r"[\w-]+\.[\w-]+\.[\w-]+", re.ASCII)
+EKS_TOKEN = re.compile(r"k8s-aws-v1\.[A-Za-z0-9_-]{20,}")
+
+# Local test clusters: names their tools write, and addresses on the same machine
+DEV_TOOLS = (("kind-", "kind"), ("minikube", "minikube"), ("docker-desktop", "Docker Desktop"),
+             ("k3d-", "k3d"), ("rancher-desktop", "Rancher Desktop"), ("colima", "Colima"),
+             ("orbstack", "OrbStack"), ("microk8s", "MicroK8s"))
+LOCAL_HOSTS = {"localhost", "host.docker.internal", "kubernetes.docker.internal"}
+
 
 class ParseError(ValueError):
     """The message is safe to show: it never contains the input."""
@@ -31,14 +53,25 @@ class ParseError(ValueError):
 @dataclass
 class Parsed:
     type: str
-    fingerprint: str
-    token: str | None = None
+    fingerprint: str = ""
+    token: str | None = None   # a JWT whose signature can be checked
     issuer: str | None = None
     server: str | None = None
     ca_pem: bytes | None = None
     expires_at: datetime | None = None
     cluster: dict | None = None
+    cluster_from_names: bool = False  # cluster details came from names in the file
     identity: dict | None = None  # who the credential says it is
+    # What kind of secret is inside: jwt, eks_token, static_token, bootstrap_token,
+    # client_cert, client_cert_no_key, oidc_refresh_token, oidc_id_token,
+    # access_token, basic_auth or none
+    secret: str = "none"
+    secret_value: str = ""     # only used to make the fingerprint
+    auth_command: str = ""     # the exec plugin a kubeconfig runs to get a token
+    key_file: str = ""         # a client key or token kept in another file
+    names: list = field(default_factory=list)  # cluster and context names
+    hints: list = field(default_factory=list)  # (owner name, evidence) read from names in the file
+    local: str = ""            # "", "dev_tool:<tool>", "loopback" or "private"
 
 
 class _NoAliasLoader(yaml.SafeLoader):
@@ -55,6 +88,10 @@ def label(value):
     if not isinstance(value, str):
         return ""
     return "".join(c for c in value if c.isprintable())[:253]
+
+
+def sha256(text):
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
 def _identity_from_claims(claims):
@@ -95,23 +132,70 @@ def cluster_from_issuer(issuer):
     return None
 
 
-def _read_token(token):
+def _claims(token):
     try:
-        claims = jwt.decode(token, options={"verify_signature": False})
+        return jwt.decode(token, options={"verify_signature": False})
     except Exception:
         raise ParseError("This does not look like a valid token.") from None
-    issuer = claims.get("iss")
+
+
+def _expiry(claims):
+    if not isinstance(claims.get("exp"), (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise ParseError("The token has an invalid expiry.") from None
+
+
+def is_kubernetes_token(claims):
     subject = str(claims.get("sub", ""))
-    if not ("kubernetes.io" in claims or issuer == "kubernetes/serviceaccount"
-            or subject.startswith("system:serviceaccount:")):
+    return ("kubernetes.io" in claims or claims.get("iss") == LEGACY_ISSUER
+            or subject.startswith("system:serviceaccount:"))
+
+
+def _read_token(token):
+    claims = _claims(token)
+    if not is_kubernetes_token(claims):
         raise ParseError("This token is not a Kubernetes service account token.")
-    expires_at = None
-    if isinstance(claims.get("exp"), (int, float)):
-        try:
-            expires_at = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            raise ParseError("The token has an invalid expiry.") from None
-    return (label(issuer)[:500] or None), expires_at, _identity_from_claims(claims)
+    return (label(claims.get("iss"))[:500] or None), _expiry(claims), _identity_from_claims(claims)
+
+
+def _read_eks_token(token, parsed):
+    """An EKS token is a signed AWS address. Its date says when it stops working."""
+    try:
+        url = base64.urlsafe_b64decode(token.split(".", 1)[1] + "==").decode("ascii")
+        parts = urlsplit(url)
+        query = parse_qs(parts.query)
+        signed = datetime.strptime(query["X-Amz-Date"][0], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except (binascii.Error, UnicodeDecodeError, ValueError, KeyError, IndexError):
+        raise ParseError("This EKS token could not be read.") from None
+    if not (parts.hostname or "").endswith(".amazonaws.com"):
+        raise ParseError("This EKS token could not be read.")
+    parsed.secret, parsed.secret_value = "eks_token", token
+    parsed.expires_at = signed + EKS_TOKEN_LIFETIME
+    region = re.fullmatch(r"sts\.([a-z0-9-]+)\.amazonaws\.com", parts.hostname or "")
+    if region and not parsed.cluster:
+        parsed.cluster = {"provider": "EKS", "project": "", "location": region.group(1), "name": ""}
+        parsed.cluster_from_names = True
+
+
+def _use_token(token, parsed):
+    """A token from a kubeconfig: signed, EKS, bootstrap or plain."""
+    parsed.secret_value = token
+    if EKS_TOKEN.fullmatch(token):
+        _read_eks_token(token, parsed)
+        return
+    if JWT_SHAPE.fullmatch(token):
+        claims = _claims(token)
+        if is_kubernetes_token(claims):
+            parsed.secret, parsed.token = "jwt", token
+            parsed.issuer, parsed.expires_at, parsed.identity = _read_token(token)
+        else:  # a login provider's token kept in the token field
+            parsed.secret, parsed.expires_at = "oidc_id_token", _expiry(claims)
+            parsed.issuer = label(claims.get("iss"))[:500] or None
+        return
+    parsed.secret = "bootstrap_token" if BOOTSTRAP_TOKEN.fullmatch(token) else "static_token"
 
 
 def _clean_url(url):
@@ -126,11 +210,16 @@ def _clean_url(url):
         return None
 
 
+def _entries(items):
+    return [i for i in (items or []) if isinstance(i, dict)] if isinstance(items, list) else []
+
+
 def _pick(items, name, key):
-    items = [i for i in (items or []) if isinstance(i, dict)]
+    """Return (name, value) for the entry called name, or the first entry."""
+    items = _entries(items)
     chosen = next((i for i in items if i.get("name") == name), items[0] if items else {})
     value = chosen.get(key)
-    return value if isinstance(value, dict) else {}
+    return label(chosen.get("name")), (value if isinstance(value, dict) else {})
 
 
 def _text(value):
@@ -140,26 +229,125 @@ def _text(value):
     return value
 
 
+def _b64(value):
+    return base64.b64decode(_text(value).strip(), validate=False)
+
+
+def _read_user(user, parsed):
+    """Find the secret in the chosen user. The order matches the Go scanner."""
+    if isinstance(user.get("token"), str) and user["token"].strip():
+        _use_token(user["token"].strip(), parsed)
+    elif user.get("client-certificate-data"):
+        cert = x509.load_pem_x509_certificate(_b64(user["client-certificate-data"]))
+        parsed.expires_at = cert.not_valid_after_utc
+        parsed.identity = _identity_from_cert(cert)
+        key = user.get("client-key-data")
+        if isinstance(key, str) and key.strip():
+            parsed.secret, parsed.secret_value = "client_cert", key.strip()
+        else:
+            parsed.secret = "client_cert_no_key"
+            parsed.secret_value = _text(user["client-certificate-data"]).strip()
+            parsed.key_file = label(user.get("client-key"))
+    elif isinstance(user.get("auth-provider"), dict):
+        config = user["auth-provider"].get("config")
+        config = config if isinstance(config, dict) else {}
+        for key, kind in (("refresh-token", "oidc_refresh_token"), ("id-token", "oidc_id_token"),
+                          ("access-token", "access_token")):
+            value = config.get(key)
+            if isinstance(value, str) and value.strip():
+                parsed.secret, parsed.secret_value = kind, value.strip()
+                break
+        if parsed.secret == "oidc_id_token" and JWT_SHAPE.fullmatch(parsed.secret_value):
+            parsed.expires_at = _expiry(_claims(parsed.secret_value))
+        if parsed.secret == "access_token" and isinstance(config.get("expiry"), str):
+            try:
+                expiry = datetime.fromisoformat(config["expiry"].replace("Z", "+00:00"))
+                parsed.expires_at = expiry if expiry.tzinfo else expiry.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+        parsed.auth_command = label(user["auth-provider"].get("name"))
+    elif isinstance(user.get("password"), str) and user["password"]:
+        parsed.secret, parsed.secret_value = "basic_auth", user["password"]
+    if isinstance(user.get("exec"), dict):
+        command = label(user["exec"].get("command"))
+        parsed.auth_command = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        args = user["exec"].get("args")
+        parsed.names += [label(a) for a in args if isinstance(a, str)][:40] if isinstance(args, list) else []
+    if isinstance(user.get("tokenFile"), str):
+        parsed.key_file = label(user["tokenFile"])
+
+
+def _flag(args, name):
+    for i, value in enumerate(args[:-1]):
+        if value == name:
+            return args[i + 1]
+    return ""
+
+
+def _cluster_from_names(parsed):
+    """Cloud CLIs write the cluster, region and account into names. Read them, as hints only."""
+    found = None
+    for name in parsed.names:
+        if match := EKS_ARN.search(name):
+            found = {"provider": "EKS", **match.groupdict()}
+            parsed.hints.append((f"AWS account {match['project']}", "Account ID in the cluster ARN in the file"))
+            break
+        if match := GKE_CONTEXT.fullmatch(name):
+            found = {"provider": "GKE", **match.groupdict()}
+            parsed.hints.append((f"GCP project {match['project']}", "Project ID in the gcloud context name in the file"))
+            break
+    if found is None and parsed.auth_command in ("aws", "aws-iam-authenticator"):
+        name = _flag(parsed.names, "--cluster-name") or _flag(parsed.names, "--cluster-id") or _flag(parsed.names, "-i")
+        region = _flag(parsed.names, "--region")
+        if name or region:
+            found = {"provider": "EKS", "project": "", "location": region, "name": name}
+    for name in parsed.names:
+        if match := IAM_ARN.search(name):
+            parsed.hints.append((f"AWS account {match['account']}", "Account ID in an IAM role ARN in the file"))
+            break
+    host = (urlsplit(parsed.server).hostname or "") if parsed.server else ""
+    if found is None and (match := EKS_HOST.search(host)):
+        found = {"provider": "EKS", "project": "", "location": match["location"], "name": ""}
+    if found is None and (match := AKS_HOST.search(host)):
+        found = {"provider": "AKS", "project": "", "location": match["location"], "name": host.split(".", 1)[0]}
+    if found:
+        parsed.cluster = {key: label(found.get(key, "")) for key in ("provider", "project", "location", "name")}
+        parsed.cluster_from_names = True
+
+
+def _locality(parsed):
+    for name in parsed.names:
+        for prefix, tool in DEV_TOOLS:
+            if name.startswith(prefix):
+                return f"dev_tool:{tool}"
+    host = (urlsplit(parsed.server).hostname or "").lower() if parsed.server else ""
+    if not host:
+        return ""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "loopback" if host in LOCAL_HOSTS else ""
+    if address.is_loopback or address.is_unspecified:
+        return "loopback"
+    return "private" if address.is_private else ""
+
+
 def _read_kubeconfig(text, parsed):
     try:
         config = yaml.load(text, Loader=_NoAliasLoader)  # a SafeLoader
         if not isinstance(config, dict) or not isinstance(config.get("clusters"), list):
             raise ParseError("Paste a service account token or a kubeconfig file.")
-        context = _pick(config.get("contexts"), config.get("current-context"), "context")
-        cluster = _pick(config.get("clusters"), context.get("cluster"), "cluster")
-        user = _pick(config.get("users"), context.get("user"), "user")
+        context_name, context = _pick(config.get("contexts"), config.get("current-context"), "context")
+        cluster_name, cluster = _pick(config.get("clusters"), context.get("cluster"), "cluster")
+        user_name, user = _pick(config.get("users"), context.get("user"), "user")
+        # Only the names of the context in use: another context may be a different cluster.
+        parsed.names = [n for n in (context_name, cluster_name, user_name) if n]
         if cluster.get("server"):
             parsed.server = _clean_url(_text(cluster["server"]))
         if cluster.get("certificate-authority-data"):
-            parsed.ca_pem = base64.b64decode(_text(cluster["certificate-authority-data"]))
+            parsed.ca_pem = _b64(cluster["certificate-authority-data"])
             x509.load_pem_x509_certificate(parsed.ca_pem)
-        if isinstance(user.get("token"), str):
-            parsed.token = user["token"].strip()
-            parsed.issuer, parsed.expires_at, parsed.identity = _read_token(parsed.token)
-        elif user.get("client-certificate-data"):
-            cert = x509.load_pem_x509_certificate(base64.b64decode(_text(user["client-certificate-data"])))
-            parsed.expires_at = cert.not_valid_after_utc
-            parsed.identity = _identity_from_cert(cert)
+        _read_user(user, parsed)
     except ParseError:
         raise
     except Exception:
@@ -172,12 +360,20 @@ def parse(credential):
         raise ParseError("Paste a token or a kubeconfig first.")
     if len(text.encode("utf-8", "replace")) > MAX_BYTES:
         raise ParseError("Input is too large (64 KB limit).")
-    fingerprint = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-    if re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", text, re.ASCII):
-        parsed = Parsed("sa_token", fingerprint, token=text)
+    if EKS_TOKEN.fullmatch(text):
+        parsed = Parsed("eks_token")
+        _read_eks_token(text, parsed)
+    elif JWT_SHAPE.fullmatch(text):
+        parsed = Parsed("sa_token", token=text, secret="jwt", secret_value=text)
         parsed.issuer, parsed.expires_at, parsed.identity = _read_token(text)
     else:
-        parsed = Parsed("kubeconfig", fingerprint)
+        parsed = Parsed("kubeconfig")
         _read_kubeconfig(text, parsed)
-    parsed.cluster = cluster_from_issuer(parsed.issuer)
+    if parsed.issuer and (cluster := cluster_from_issuer(parsed.issuer)):
+        parsed.cluster, parsed.cluster_from_names = cluster, False
+    elif parsed.type == "kubeconfig":
+        _cluster_from_names(parsed)
+    parsed.local = _locality(parsed)
+    # One record per secret: the same token in two files is one finding.
+    parsed.fingerprint = sha256(parsed.secret_value or text)
     return parsed

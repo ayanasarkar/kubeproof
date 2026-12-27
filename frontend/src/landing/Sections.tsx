@@ -79,7 +79,7 @@ const COMPARE = [
   ["Gets into a system that isn't yours", "Yes", "No"],
   ["Leaves a login in their audit log", "Yes", "No"],
   ["Who to contact", "You dig around inside", "Likely owner, with evidence"],
-  ["Report for the owner", "You write it", "Drafted for you, coming next"],
+  ["Report for the owner", "You write it", "Drafted for you"],
   ["Confirms it still works", "Yes", "No"],
 ];
 
@@ -110,7 +110,7 @@ export function Compare() {
 
 export function Report() {
   return (
-    <Section id="report" title="What you send the owner" note="The evidence, without the secret. This is a sample: the backend does not write reports yet.">
+    <Section id="report" title="What you send the owner" note="The evidence, without the secret. This one is a sample.">
       <pre className="max-h-96 overflow-auto px bg-subtle p-5 font-mono text-[11px] [--edge:var(--color-line)] sm:text-[13px] leading-6 break-words whitespace-pre-wrap">
         {mockReport(mockFindings[0])}
       </pre>
