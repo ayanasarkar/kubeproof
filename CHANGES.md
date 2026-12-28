@@ -1,5 +1,28 @@
 # What changed
 
+## 28 December: finishing everything except SSOJet
+
+- **Results table:** `python manage.py evaluate` runs one credential of every kind (21 in total)
+  through KubeProof with all network connections blocked and counted, and writes
+  [EVALUATION.md](EVALUATION.md). It also runs as a test, so CI fails if a verdict ever changes.
+  Result: 21 of 21 as expected, 0 connections, and the scanner found 4 of 4 hidden leaks.
+- **Real-cluster scripts:** `scripts/gke-check.ps1` checks a real GKE token and adds the row to
+  EVALUATION.md. `scripts/gke-sample.ps1` makes the expired and forged GKE samples, 10-minute wait included.
+- **One-container deploy:** the `Dockerfile` builds the site and the API into one container, and
+  Django serves the site, so there is one address. `render.yaml` deploys it on Render in one step,
+  and `/api/health/` answers the host's health check. A new CI job builds the container and checks
+  it, because Docker Hub could not be reached from where this was made.
+- **n8n workflow:** `n8n/kubeproof-alerts.json` checks the shared secret and posts high and
+  critical findings to Discord. Tested end to end with n8n 2.50: scanner, then API, then n8n,
+  then Discord, and a wrong secret gets 401. Setup is in `n8n/README.md`.
+- **README, SUBMISSION.md** (the text for Craftora) and screenshots in `docs/images/`.
+- **Demo video** (sent separately): 71 seconds with captions, filmed from the running app.
+- **Analyze page:** an optional field for the API server's certificate, so a kubeconfig's CA can
+  be matched. The "could not check" note now points to it.
+- **EKS and AKS:** the cluster name is left empty instead of showing the provider's key ID.
+
+## 27 December: the P0 fixes and the merge
+
 This version joins three pieces of work:
 
 - **Ayana's SSOJet sign-in** (from kubeproof signin.zip): the SSOJet SDK, the session cookie,
@@ -69,17 +92,15 @@ the API under gunicorn, through the Vite proxy that sign-in uses.
 - The registry needs sign-in. Your registrations are yours to list and remove, but every leak from
   a registered cluster names its owner, whoever finds it.
 
-## Left for the team
+## Left to do
 
-- **Ayana:** test with a real GKE token. The live key fetch is written and allow-listed, but it has
-  only been tested with a local key file.
-- **Ayana:** test SSOJet sign-in with the real SSOJet project: the `SSOJET_*` settings in
-  `backend/.env`, plus `VITE_AUTH=true` and `VITE_API_URL=/api` in `frontend/.env`.
-- **Ayana:** add `samples/gke-expired.txt` from the GKE test cluster (steps in
-  `backend/findings/samples/README.txt`) and run `make_samples --gke-issuer ...`.
-- **Moyukh:** an n8n workflow starting with a Webhook node. Check the `X-KubeProof-Secret` header,
-  then send the alert to Discord or email. The payload is in API.md.
-- **Tisha:** README. API.md and DEPLOY.md have the facts.
+These need your own accounts, so they could not be done here:
+
+- Run `scripts/gke-check.ps1` and `scripts/gke-sample.ps1` with your GKE test cluster, and commit
+  the results.
+- Deploy on Render (DEPLOY.md), then put the live link in SUBMISSION.md.
+- Upload the demo video and put its link in SUBMISSION.md.
+- SSOJet sign-in, last (DEPLOY.md, "Turning on SSOJet sign-in later").
 - Close the old branch `raj7deep/first-task`: merging it would delete about 2,900 lines.
 
 ## New environment variables

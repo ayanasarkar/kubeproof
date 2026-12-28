@@ -49,7 +49,7 @@ def explain(parsed, check, ca_result, sample_given):
         host = urlsplit(parsed.server).hostname if parsed.server else None
         if not sample_given and host not in settings.ALLOWED_TEST_HOSTS:
             notes.append("The API server's certificate was not fetched: KubeProof only connects to servers on its "
-                         "own allow list. Paste a server certificate to compare it with the CA in the file.")
+                         "own allow list. Add the server's certificate on the Analyze page to compare it with the CA in the file.")
         else:
             notes.append("The server certificate could not be read, so it was not compared with the CA.")
 

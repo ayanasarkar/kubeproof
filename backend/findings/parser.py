@@ -123,12 +123,14 @@ def _identity_from_cert(cert):
 
 
 def cluster_from_issuer(issuer):
+    """Provider, project and location from an issuer URL. Only GKE puts the cluster's
+    name in it: for EKS and AKS the last part is a key ID, so the name is left empty."""
     for provider, pattern in ISSUERS:
         match = pattern.fullmatch(issuer or "")
         if match:
             parts = match.groupdict()
-            return {"provider": provider, "project": parts.get("project", ""),
-                    "location": parts["location"], "name": parts["name"]}
+            return {"provider": provider, "project": parts.get("project") or "",
+                    "location": parts["location"], "name": parts["name"] if provider == "GKE" else ""}
     return None
 
 

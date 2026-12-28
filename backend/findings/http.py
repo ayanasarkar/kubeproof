@@ -1,5 +1,8 @@
 """Small things every API response needs."""
-from django.http import JsonResponse
+from pathlib import Path
+
+from django.conf import settings
+from django.http import HttpResponse, JsonResponse
 from rest_framework.views import exception_handler
 
 
@@ -22,3 +25,12 @@ def errors(exc, context):
 
 def not_found(request, exception):
     return JsonResponse({"error": "Not found."}, status=404)
+
+
+def site_index(request):
+    """The built website's index.html, for any path that is not the API."""
+    index = Path(settings.FRONTEND_DIST) / "index.html"
+    try:
+        return HttpResponse(index.read_bytes(), content_type="text/html; charset=utf-8")
+    except OSError:
+        return JsonResponse({"error": "The website has not been built."}, status=404)

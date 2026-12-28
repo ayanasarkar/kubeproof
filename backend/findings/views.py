@@ -62,6 +62,12 @@ def finding_report(request, pk):
 
 
 @api_view(["GET"])
+def health(request):
+    """For the host's health check."""
+    return Response({"ok": True})
+
+
+@api_view(["GET"])
 def sample_list(request):
     return Response(samples.load())
 

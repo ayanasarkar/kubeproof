@@ -106,8 +106,14 @@ export const api = {
   },
   report: async (id: string): Promise<{ text: string }> =>
     USE_MOCK ? { text: mockReport(await mockOne(id)) } : request(`/findings/${encodeURIComponent(id)}/report/`),
-  analyze: (credential: string, source?: string): Promise<Finding> =>
-    USE_MOCK ? mockOne(String(mockFindings[0].id)) : post("/analyze/", source ? { credential, source } : { credential }),
+  analyze: (credential: string, source?: string, serverCert?: string): Promise<Finding> =>
+    USE_MOCK
+      ? mockOne(String(mockFindings[0].id))
+      : post("/analyze/", {
+          credential,
+          ...(source ? { source } : {}),
+          ...(serverCert?.trim() ? { server_cert: serverCert.trim() } : {}),
+        }),
   samples: async (): Promise<Sample[]> => {
     if (!USE_MOCK) return request("/samples/");
     await wait();

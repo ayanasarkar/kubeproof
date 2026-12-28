@@ -19,6 +19,7 @@ GET  /findings/         returns a list of findings, newest first (200 at most)
 GET  /findings/{id}/    returns one finding
 PATCH /findings/{id}/   body: {"resolution": "open" | "reported" | "rotated"}
 GET  /findings/{id}/report/   returns {"text": "..."}
+GET  /health/           returns {"ok": true}, for the host's health check
 GET  /samples/          returns [{"id", "title", "shows", "credential"}]: safe demo credentials
 POST /registry/challenge/     returns {"nonce", "audience": "kubeproof:<nonce>", "expires_at"}
 GET  /registry/         returns your registered clusters

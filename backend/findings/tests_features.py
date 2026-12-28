@@ -122,3 +122,56 @@ class ProductionSettingsTests(KubeProofTestCase):
         response = self.client.get("/api/nope/")
         self.assertEqual(response.status_code, 404)
         self.assertIn("error", response.json())
+
+
+class EvaluationTests(KubeProofTestCase):
+    def test_every_kind_of_credential_gets_the_expected_verdict_with_no_network(self):
+        import io
+        import tempfile
+        from pathlib import Path
+
+        from django.core.management import call_command
+
+        from .management.commands.evaluate import CASES
+        out = tempfile.NamedTemporaryFile(suffix=".md", delete=False)
+        out.close()
+        call_command("evaluate", output=out.name, stdout=io.StringIO())  # raises on any mismatch
+        text = Path(out.name).read_text(encoding="utf-8")
+        self.assertIn(f"**{len(CASES)} of {len(CASES)}**", text)
+        self.assertIn("**0 network connections**", text)
+
+
+class OneServerTests(KubeProofTestCase):
+    def test_the_server_can_serve_the_built_site_next_to_the_api(self):
+        """Boots a fresh server the way the container does, with FRONTEND_DIST set."""
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        site = Path(tempfile.mkdtemp())
+        (site / "assets").mkdir()
+        (site / "index.html").write_text("<!doctype html><title>KubeProof</title>")
+        (site / "assets" / "index-AbCd1234.js").write_text("console.log(1)")
+        code = (
+            "import os, json; os.environ['DJANGO_SETTINGS_MODULE'] = 'config.settings'\n"
+            "from config.wsgi import application; from django.test import Client\n"
+            "c = Client(HTTP_HOST='localhost'); out = {}\n"
+            "for path in ['/', '/findings/3', '/assets/index-AbCd1234.js', '/api/health/', '/api/nope/']:\n"
+            "    r = c.get(path); out[path] = [r.status_code, r.get('Content-Type', ''), r.get('Cache-Control', '')]\n"
+            "print(json.dumps(out))\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SSOJET_", "PRODUCTION"))}
+        env.update(KUBEPROOF_NO_DOTENV="1", FRONTEND_DIST=str(site))
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                                cwd=Path(__file__).resolve().parent.parent, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        out = json.loads(result.stdout.strip().splitlines()[-1])
+        for page in ("/", "/findings/3"):
+            self.assertEqual(out[page][:2], [200, "text/html; charset=utf-8"], page)
+            self.assertEqual(out[page][2], "no-store", page)  # the page itself is never cached
+        self.assertEqual(out["/assets/index-AbCd1234.js"][0], 200)
+        self.assertIn("immutable", out["/assets/index-AbCd1234.js"][2])  # hashed files are cached forever
+        self.assertEqual(out["/api/health/"][0], 200)
+        self.assertEqual(out["/api/nope/"][:2], [404, "application/json"])  # the API keeps its JSON errors
