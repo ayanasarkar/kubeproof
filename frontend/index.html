@@ -3,14 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="KubeProof: the kill switch for leaked Kubernetes credentials. Find a leak, prove it is real, have the owner's cluster kill it, and get a signed certificate that it is dead. Without ever using the key." />
     <link rel="icon" href="data:," />
     <title>KubeProof</title>
-    <script>
-      // Set the theme before the page paints, so it never flashes.
-      try { var saved = localStorage.getItem("theme"); } catch (e) {}
-      if (saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches))
-        document.documentElement.classList.add("dark");
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

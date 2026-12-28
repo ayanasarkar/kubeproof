@@ -1,5 +1,60 @@
 # What changed
 
+## 28 December, later: from a lookup tool to a kill switch
+
+The problem changed. Before, KubeProof answered "whose cluster is this?". Now it answers the
+question the research says matters: **is this leaked credential dead yet, and can we prove it?**
+See [docs/PROBLEM.md](docs/PROBLEM.md).
+
+**New: the agent** (`agent/`, Go, standard library only)
+
+- Runs in the owner's cluster, polls KubeProof over https, signs every request (Ed25519, timestamp,
+  single-use nonce) and every observation (DSSE).
+- Checks bound pods, Secrets and nodes by UID, service accounts, legacy tokens and bootstrap tokens
+  by salted hash (the token never leaves the cluster), and client certificates against the CA.
+- Asks the cluster what the identity may do (8 SubjectAccessReview probes) and calls it "defanged"
+  when no role is bound to it.
+- Kills only with three locks open, only the exact object (UID precondition), only when nothing
+  depends on it, at most 10 an hour. Re-checks after the kill.
+- `verify` checks a death certificate offline; `selftest` runs 22 decisions; `demo-cluster` simulates
+  a cluster for the laptop demo.
+- Kubernetes manifests in `deploy/agent/`: read-only by default, two opt-in add-ons, non-root,
+  read-only filesystem. Image: `agent/Dockerfile` (distroless).
+
+**Backend**
+
+- Liveness for every finding: live, live and unrevocable, possibly live, defanged, dead, unknown,
+  invalid, no secret. A public sign of death (key removed from the JWKS, cluster gone, CA replaced)
+  must be seen twice. Errors never count as death.
+- Death certificates (DSSE, Ed25519), public and verifiable in the browser or with the agent;
+  withdrawn if the owner's cluster later sees the credential alive.
+- A hash-chained ledger per workspace, and `/ledger/verify/`.
+- Workspaces: each person gets their own; scanner API keys (`kp_...`) that can send but not read;
+  disclosures that send a finding to another workspace's registered cluster.
+- Kill plans per credential type, saying how each step is confirmed.
+- `python manage.py recheck` re-checks public signs; `make_demo` writes the laptop demo.
+- Hardening: an owner's contact only with proof the leak is theirs; keyed fingerprints for guessable
+  secrets; CSP, no framing, HSTS; an Origin check on cookie-authenticated writes; rate limits shared
+  across workers; tests that fail if anything tries the network.
+- New alerts: `finding.dead` (with how long it lived), `finding.live`, `finding.live_unrevocable`.
+- Migration `0004` moves existing findings and clusters into one "Team" workspace.
+
+**Website**
+
+- Findings: still alive, proven dead and median time to dead; an "Alive?" column and filter.
+- The finding page: "Is it still alive?", "How to kill it", what it may do, a timeline with ledger
+  hashes, and sending it to the owner.
+- Clusters: agents, "Connect an agent" with the install commands, and the kill policy.
+- Settings: workspace and scanner keys. A public death certificate page.
+- Landing page: the new problem, the evidence with sources, and the find-to-proof loop.
+
+**Checks:** 106 backend tests, agent tests with the race detector, 22 of 22 agent decisions, the
+scanner tests, the evaluation (21/21, 8/8, 22/22, 0 false "dead", 0 connections), the frontend build,
+and the full loop of [DEMO.md](DEMO.md) run end to end. CI now runs the agent too.
+
+**Docs:** README, API.md, DEMO.md, SECURITY.md, and `docs/` (problem and evidence, architecture,
+threat model, limits, product).
+
 ## 28 December: finishing everything except SSOJet
 
 - **Results table:** `python manage.py evaluate` runs one credential of every kind (21 in total)

@@ -26,12 +26,17 @@ ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 
 INSTALLED_APPS = ["rest_framework", "corsheaders", "findings"]
 MIDDLEWARE = [
-    "django.middleware.security.SecurityMiddleware",  # nosniff and friends
+    "django.middleware.security.SecurityMiddleware",  # nosniff, HSTS and friends
+    "findings.http.security_headers",  # CSP, frame and permissions policies
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",  # the built website, when FRONTEND_DIST is set
     "corsheaders.middleware.CorsMiddleware",
     "findings.http.no_store",
+    "findings.http.same_origin_writes",  # a signed-in browser may only change things from the site itself
     "django.middleware.common.CommonMiddleware",
 ]
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "same-origin"
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 CORS_ALLOWED_ORIGINS = env_list("CORS_ORIGINS", "http://localhost:5173")
@@ -68,6 +73,7 @@ if any(_sso.values()):
 
 if PRODUCTION:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000"))
     SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", "1") == "1"
     SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]  # the host checks health over plain http inside its network
     if not SSOJET and os.getenv("ALLOW_NO_SIGN_IN") != "1":
@@ -94,6 +100,12 @@ def _database():
 
 DATABASES = {"default": _database()}
 
+# Rate limits, replay protection for agents and the public-key cache must be shared by every
+# server process, so production keeps them in the database (python manage.py createcachetable).
+if os.getenv("CACHE_BACKEND", "database" if PRODUCTION else "memory") == "database":
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                          "LOCATION": "kubeproof_cache"}}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 TIME_ZONE = "UTC"
@@ -106,7 +118,9 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "DEFAULT_THROTTLE_CLASSES": ["findings.throttles.Throttle"],
-    "DEFAULT_THROTTLE_RATES": {"anon": "300/min", "analyze": "60/min", "registry": "20/min"},
+    "DEFAULT_THROTTLE_RATES": {"anon": "300/min", "analyze": "60/min", "registry": "20/min",
+                               "recheck": "30/min", "disclose": "10/min", "keys": "20/min",
+                               "enroll": "10/min", "agent": "240/min"},
     # Behind a host's proxy, set NUM_PROXIES=1 so rate limits use the real client address
     "NUM_PROXIES": int(os.environ["NUM_PROXIES"]) if os.getenv("NUM_PROXIES") else None,
     "EXCEPTION_HANDLER": "findings.http.errors",
@@ -117,5 +131,16 @@ N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
 N8N_WEBHOOK_SECRET = os.getenv("N8N_WEBHOOK_SECRET", "")
 
 ALLOWED_TEST_HOSTS = env_list("ALLOWED_TEST_HOSTS")
+
+# Death certificates are signed with this Ed25519 key: base64 of 32 random bytes.
+# Empty: a key is derived from SECRET_KEY. Make one with
+#   python -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"
+KUBEPROOF_SIGNING_KEY = os.getenv("KUBEPROOF_SIGNING_KEY", "").strip()
+# A public sign of death (a removed key, a deleted issuer, a replaced CA) must be seen on two
+# checks at least this many seconds apart before KubeProof calls a credential dead.
+DEAD_CONFIRM_SECONDS = int(os.getenv("DEAD_CONFIRM_SECONDS", "300"))
+# How often an agent re-checks a finding it has already checked, unless someone asks sooner.
+AGENT_RECHECK_SECONDS = int(os.getenv("AGENT_RECHECK_SECONDS", "300"))
+AGENT_POLL_SECONDS = int(os.getenv("AGENT_POLL_SECONDS", "30"))
 LOCAL_JWKS_FILE = os.getenv("LOCAL_JWKS_FILE", "")
 LOCAL_JWKS_ISSUER = os.getenv("LOCAL_JWKS_ISSUER", "")

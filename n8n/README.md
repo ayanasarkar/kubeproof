@@ -1,6 +1,8 @@
 # n8n alerts
 
-When a finding first becomes high or critical, the KubeProof backend sends it to n8n.
+The KubeProof backend sends four events to n8n: a finding first becomes high or critical
+(`finding.urgent`), it is proven dead (`finding.dead`, with how long it lived), the owner's cluster
+confirms it works (`finding.live`), or it is a working admin certificate (`finding.live_unrevocable`).
 This workflow checks the shared secret and posts a short message to a Discord channel.
 It never receives the credential or its fingerprint.
 
@@ -37,7 +39,7 @@ Open: http://localhost:5173/findings/1
 
 - A request with the wrong secret gets 401 and sends nothing.
 - Low and medium findings send nothing.
-- Each finding alerts once, when it first becomes high or critical. Seeing it again does not alert again.
+- Each finding sends `finding.urgent` once. The other events are sent when its liveness changes to that state.
 
 ## n8n Cloud
 

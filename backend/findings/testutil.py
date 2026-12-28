@@ -94,6 +94,7 @@ class KubeProofTestCase(TestCase):
 
     def setUp(self):
         cache.clear()
+        self._block_network()
         jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
         handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump({"keys": [{**jwk, "kid": "test"}]}, handle)
@@ -105,11 +106,54 @@ class KubeProofTestCase(TestCase):
                              MIDDLEWARE=middleware + ["ssojet.django.middleware.SSOJetMiddleware"])
         else:
             overrides.update(SSOJET=None, MIDDLEWARE=middleware)
+        overrides.update(DEAD_CONFIRM_SECONDS=0, AGENT_RECHECK_SECONDS=300)
         override = override_settings(**overrides)
         override.enable()
         self.addCleanup(override.disable)
         if self.uses_ssojet:
+            self.client = self.make_client()
             self._start_fake_ssojet()
+
+    def _block_network(self):
+        """No test may reach the internet: a real provider, SSOJet or n8n call fails the test."""
+        import socket
+        from unittest.mock import patch
+
+        real_connect, attempts = socket.socket.connect, []
+
+        def connect(sock, address, *rest):
+            host = address[0] if isinstance(address, tuple) else address
+            if isinstance(host, str) and (host.startswith("127.") or host in ("::1", "localhost")):
+                return real_connect(sock, address, *rest)
+            attempts.append(host)  # code under test may swallow the error, so it is also checked at the end
+            raise OSError(f"A test tried to connect to {host}. Mock it.")
+
+        def check():
+            if attempts:
+                self.fail(f"The test tried to reach the network: {attempts}")
+
+        import requests.adapters
+        from urllib.parse import urlsplit
+
+        real_send = requests.adapters.HTTPAdapter.send
+
+        def send(adapter, request, *args, **kwargs):  # catches calls made through an HTTP proxy too
+            host = urlsplit(request.url).hostname or ""
+            if host.startswith("127.") or host in ("::1", "localhost"):
+                return real_send(adapter, request, *args, **kwargs)
+            attempts.append(host)
+            raise requests.ConnectionError(f"A test tried to connect to {host}. Mock it.")
+
+        self.addCleanup(check)
+        for blocker in (patch.object(socket.socket, "connect", connect),
+                        patch.object(requests.adapters.HTTPAdapter, "send", send)):
+            blocker.start()
+            self.addCleanup(blocker.stop)
+
+    def make_client(self):
+        """A browser on the site itself: it sends the site's address as its Origin."""
+        from django.test import Client
+        return Client(HTTP_ORIGIN="http://testserver")
 
     def _start_fake_ssojet(self):
         import httpx

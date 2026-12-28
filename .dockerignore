@@ -11,3 +11,6 @@
 !**/.env.example
 scanner
 *.exe
+agent
+demo
+**/agent.json

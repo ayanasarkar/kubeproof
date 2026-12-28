@@ -16,7 +16,8 @@ export default function Shell() {
         <nav className="flex gap-1 md:flex-col">
           <NavLink to="/analyze" className={link}>Analyze</NavLink>
           <NavLink to="/findings" className={link}>Findings</NavLink>
-          <NavLink to="/registry" className={link}>Register</NavLink>
+          <NavLink to="/registry" className={link}>Clusters</NavLink>
+          <NavLink to="/settings" className={link}>Settings</NavLink>
         </nav>
       </aside>
       <div className="min-w-0">

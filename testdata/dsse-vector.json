@@ -1,0 +1,28 @@
+{
+  "note": "Shared by backend/findings/tests_agent.py and agent/dsse_test.go: both must produce these exact bytes.",
+  "seed_b64": "W/Mwsz3aaYesdnNM2fU9I9o+qxZbAtKf5QW9XJv5WF4=",
+  "public_key_b64": "VbIVOMRf6UIpG8espBtGVJEReDMeankRGRi9gh4bp9Q=",
+  "key_id": "3e150c1b504731e0710b41f5d728abbe",
+  "payload_type": "application/vnd.kubeproof.attestation+json",
+  "payload": {
+    "v": 1,
+    "check_id": "1767225600.0000000000000000000000000000000000000000",
+    "finding_id": 7,
+    "kind": "legacy_secret",
+    "verdict": "dead",
+    "action": "none",
+    "reason": "The Secret default/ci-token no longer exists.",
+    "at": "2027-01-01T00:00:00Z"
+  },
+  "payload_b64": "eyJhY3Rpb24iOiJub25lIiwiYXQiOiIyMDI3LTAxLTAxVDAwOjAwOjAwWiIsImNoZWNrX2lkIjoiMTc2NzIyNTYwMC4wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiZmluZGluZ19pZCI6Nywia2luZCI6ImxlZ2FjeV9zZWNyZXQiLCJyZWFzb24iOiJUaGUgU2VjcmV0IGRlZmF1bHQvY2ktdG9rZW4gbm8gbG9uZ2VyIGV4aXN0cy4iLCJ2IjoxLCJ2ZXJkaWN0IjoiZGVhZCJ9",
+  "pae_b64": "RFNTRXYxIDQyIGFwcGxpY2F0aW9uL3ZuZC5rdWJlcHJvb2YuYXR0ZXN0YXRpb24ranNvbiAyMjggeyJhY3Rpb24iOiJub25lIiwiYXQiOiIyMDI3LTAxLTAxVDAwOjAwOjAwWiIsImNoZWNrX2lkIjoiMTc2NzIyNTYwMC4wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiZmluZGluZ19pZCI6Nywia2luZCI6ImxlZ2FjeV9zZWNyZXQiLCJyZWFzb24iOiJUaGUgU2VjcmV0IGRlZmF1bHQvY2ktdG9rZW4gbm8gbG9uZ2VyIGV4aXN0cy4iLCJ2IjoxLCJ2ZXJkaWN0IjoiZGVhZCJ9",
+  "signature_b64": "HBrAL6vtcwDhbeSTdYgtBwLz5pMfTZuckYtPYzRhWtQ9+njjpd8kOPjNPBYSVFvCqVLfTockpDlDa43eCMiXCw==",
+  "request": {
+    "method": "POST",
+    "path": "/api/agent/report/",
+    "timestamp": "1767225600",
+    "nonce": "00112233445566778899aabbccddeeff",
+    "body_b64": "eyJhY3Rpb24iOiJub25lIiwiYXQiOiIyMDI3LTAxLTAxVDAwOjAwOjAwWiIsImNoZWNrX2lkIjoiMTc2NzIyNTYwMC4wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiZmluZGluZ19pZCI6Nywia2luZCI6ImxlZ2FjeV9zZWNyZXQiLCJyZWFzb24iOiJUaGUgU2VjcmV0IGRlZmF1bHQvY2ktdG9rZW4gbm8gbG9uZ2VyIGV4aXN0cy4iLCJ2IjoxLCJ2ZXJkaWN0IjoiZGVhZCJ9",
+    "signature_b64": "48Ks2bhMSxL3Et1LT83WqaYdM55seNokedv2N40CJz5dn7hwmkdRvATvedwcBaITAgTc1FsQm6rEmz3QoSIeAQ=="
+  }
+}

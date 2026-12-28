@@ -8,53 +8,62 @@ KubeProof
 
 ## Tagline
 
-Whose cluster is this? Trace a leaked Kubernetes key to its owner without ever using it.
+Leaked Kubernetes keys can't be revoked. KubeProof kills them from inside the cluster and proves they're dead.
+
+## Problem statement
+
+Leaked Kubernetes credentials stay usable for months, because nobody can safely confirm they have
+been killed. Other secrets get revoked by their issuer: when Google started disabling leaked keys
+itself, the share left active fell from 72% to 11%. Kubernetes has no issuer to ask. Every cluster
+signs its own tokens, client certificates cannot be revoked at all (CIS Kubernetes Benchmark 3.1.1),
+and the usual way to check a leaked cluster key is to log in with it, which is unauthorized access to
+someone else's cluster.
 
 ## Description
 
-Kubernetes credentials leak into public code, CI logs and chat every day. Whoever finds one is
-stuck: the key rarely says whose it is, and checking it the usual way means logging in to someone
-else's cluster. So most leaks go unreported.
+Finding leaked secrets is solved. Getting them killed is not: 81% of leaked keys reported to their
+owners still worked six months later (Truffle Security), and 64% of valid secrets leaked in 2022
+still worked in 2026 (GitGuardian).
 
-KubeProof solves that. Give it a service account token, an EKS token or a kubeconfig, and it tells
-you which cluster the key belongs to, how urgent the leak is and who to tell, all without logging in.
+KubeProof closes the loop for Kubernetes, without anyone ever using the leaked credential:
 
-**How it works**
-
-- **Find:** the KubeProof scanner searches a folder or a CI build for Kubernetes credentials,
-  including ones hidden in base64 inside Kubernetes Secrets and CI variables, or indented inside
-  Helm values. It exits with an error when it finds one, so it can fail a build.
-- **Prove:** KubeProof checks a token's signature against the cluster's public keys from GKE, EKS
-  or AKS, and can match a kubeconfig's CA to the API server's certificate.
-- **Name:** it names the likely owner (cloud project, AWS account, certificate names, server
-  address) with a confidence level and the evidence behind every guess.
-- **Report:** it writes a disclosure report with the risk and why, where the key was found, and a
-  proof receipt the owner can check for themselves.
+- **Find:** the scanner searches repos and CI for tokens and kubeconfigs, also inside base64 and
+  nested YAML, and fails the build when it finds one.
+- **Prove:** KubeProof checks the token's signature against the cluster's public keys (GKE, EKS,
+  AKS), or the kubeconfig's CA against the API server, offline.
+- **Route:** cluster owners register by proving control, without handing over a working key. A
+  leak from their cluster then reaches them, and only with proof it is theirs.
+- **Kill:** the open-source KubeProof agent runs inside the owner's cluster. It checks whether the
+  pod, Secret or service account the token depends on still exists with the same UID, compares a
+  stored token by salted hash, and asks the cluster what the identity may do. If the owner allows it,
+  it deletes exactly the one object that keeps the credential working, and only when nothing depends on it.
+- **Prove it dead:** KubeProof issues a signed death certificate (DSSE, Ed25519) that carries the
+  agent's own signed observation. Anyone can verify it offline. Every step is in a hash-chained ledger.
 
 **What makes it different**
 
-- It never uses the key. It reads it offline and fetches only public keys, from an allow list.
-  The strongest thing it will say is "possibly live", because proving more would mean logging in.
-- Every finding lists what could not be checked and why, so nobody reads more into a result than
-  the evidence supports.
-- Cluster owners can register, but only by proving control: a token made for a one-time KubeProof
-  code, or a certificate signed by their CA. Neither proof is a working key. After that, any leak
-  from their cluster names them and shows their contact.
-- It understands real-world shapes: legacy tokens, static and bootstrap tokens, OIDC refresh
-  tokens, kubeconfigs from the gcloud and aws tools (which hold no secret), short-lived EKS tokens,
-  and local test clusters like kind, which it rates low.
-- High and critical findings go to the team's Discord through an n8n workflow. The alert never
-  contains the key.
+- It never uses the credential: not to check it, not to kill it, not to prove it dead.
+- It never calls a live credential dead. Errors give "unknown", a public sign of death must be seen
+  twice, and the owner's cluster can overrule a public verdict.
+- Kills need three locks open (an RBAC add-on, a flag on the agent, the owner's policy), are pinned
+  to the exact object by UID, refuse anything that would break a workload, and stop at 10 an hour.
+- The headline metric is **time to dead**: from the moment a leak is found to signed proof it no
+  longer works.
+- It says what it could not check, on every finding.
 
 **Results**
 
-In our evaluation, KubeProof gave the expected verdict for 21 of 21 credential types, made 0
-network connections while analyzing them, and found 4 of 4 credentials hidden the way real leaks
-are. The full table is in EVALUATION.md in the repository.
+21 of 21 credential types got the expected verdict with 0 network connections; 8 of 8 public
+re-check scenarios and 22 of 22 agent decisions in a simulated cluster were correct, with 0 live
+credentials called dead; the scanner found 4 of 4 hidden leaks. The full loop (scan, verify, route,
+agent kill, certificate, offline verify, tamper rejected) runs on a laptop in three minutes. All of it
+is in EVALUATION.md and DEMO.md. The credentials and clusters are simulated; real-cluster rows come
+from scripts/gke-check.ps1.
 
 **Built with**
 
-Go (scanner), Django REST Framework (API), React and TypeScript (website), n8n (alerts).
+Go (scanner and agent, standard library only), Django REST Framework and PostgreSQL (API), React and
+TypeScript (website), SSOJet (sign-in), n8n (Discord alerts).
 
 ## Links
 
@@ -66,5 +75,5 @@ Go (scanner), Django REST Framework (API), React and TypeScript (website), n8n (
 
 Add this paragraph under "What makes it different" once SSOJet sign-in works on the live site:
 
-> Findings can name real companies, so the dashboard sits behind SSOJet sign-in, using SSOJet's
-> official SDK. The session is an encrypted cookie, so no token ever reaches the browser.
+> Findings can name real companies, so each team works in its own workspace behind SSOJet sign-in,
+> using SSOJet's official SDK. The session is an encrypted cookie, so no token ever reaches the browser.

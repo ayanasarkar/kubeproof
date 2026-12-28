@@ -49,6 +49,22 @@ SQLite inside the container, which is lost when the container is replaced.
 | `SECURE_SSL_REDIRECT` | leave unset on a host with HTTPS. `0` only for a local test over plain http |
 | `SSOJET_*`, `APP_BASE_URL` | see "Turning on SSOJet sign-in later" |
 | `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` | see `n8n/README.md` |
+| `KUBEPROOF_SIGNING_KEY` | signs death certificates. Base64 of 32 random bytes: `python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"`. Without it the key is derived from `SECRET_KEY`, so changing `SECRET_KEY` would change the key and old certificates would no longer verify. Set it, and keep it |
+| `DEAD_CONFIRM_SECONDS` | `300` (default). How far apart two public signs of death must be seen before a credential counts as dead |
+| `AGENT_POLL_SECONDS`, `AGENT_RECHECK_SECONDS` | `30` and `300` (defaults). How often agents ask for work, and how often one finding is re-checked |
+| `CACHE_BACKEND` | leave unset. In production, rate limits and agent replay protection use a database table, created when the container starts (`createcachetable`), so all workers share them |
+
+## Re-checking public signs
+
+`python manage.py recheck` re-checks every open finding once; `--loop --interval 600` keeps going.
+Run it on a schedule: Render cron jobs (commented out in `render.yaml`, paid plans), a GitHub Actions
+schedule, or any cron that can reach the database. Without it, "Check now" on a finding still works.
+
+## The agent
+
+Owners install the agent in their own clusters; see [deploy/agent/README.md](deploy/agent/README.md).
+The agent talks to KubeProof over https only (plain http is allowed only to localhost, for development),
+so the server must be on https before agents can enroll from a cluster.
 
 ## Before judging
 

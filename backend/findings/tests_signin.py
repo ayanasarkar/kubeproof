@@ -1,5 +1,4 @@
-"""With SSOJet sign-in on: the registry, samples and the team's shared findings."""
-from django.test import Client
+"""With SSOJet sign-in on: the registry, samples, workspaces and scanner keys."""
 
 from .testutil import KubeProofTestCase, make_token
 
@@ -25,7 +24,7 @@ class RegistrySignInTests(KubeProofTestCase):
         self.assertGreaterEqual(len(response.json()), 6)
 
     def test_a_code_belongs_to_the_user_who_asked_for_it(self):
-        alice, bob = self.client, Client()
+        alice, bob = self.client, self.make_client()
         self.sign_in(alice, sub="user-alice", email="alice@acme.example")
         self.sign_in(bob, sub="user-bob", email="bob@acme.example")
         code = alice.post("/api/registry/challenge/").json()
@@ -45,10 +44,48 @@ class RegistrySignInTests(KubeProofTestCase):
         leaked = self.analyze(make_token(sub="system:serviceaccount:prod:deployer"))
         self.assertEqual(leaked["owners"][0]["name"], "Acme")
 
-    def test_findings_are_shared_by_the_team(self):
-        made = self.analyze(make_token())  # the scanner, not signed in
-        alice, bob = self.client, Client()
+    def test_each_person_gets_a_workspace_and_sees_only_its_findings(self):
+        alice, bob = self.client, self.make_client()
+        self.sign_in(alice, sub="user-alice", email="alice@acme.example")
+        self.sign_in(bob, sub="user-bob", email="bob@other.example")
+        made = alice.post("/api/analyze/", {"credential": make_token()}, content_type="application/json").json()
+        self.assertEqual([f["id"] for f in alice.get("/api/findings/").json()], [made["id"]])
+        self.assertEqual(bob.get("/api/findings/").json(), [])
+        for url in [f"/api/findings/{made['id']}/", f"/api/findings/{made['id']}/report/"]:
+            self.assertEqual(bob.get(url).status_code, 404, url)
+        self.assertEqual(bob.patch(f"/api/findings/{made['id']}/", {"resolution": "rotated"},
+                                   content_type="application/json").status_code, 404)
+        self.assertEqual(alice.get("/api/workspace/").json()["name"], "alice@acme.example's workspace")
+
+    def test_scanner_key_sends_findings_to_its_workspace_only(self):
+        alice = self.client
         self.sign_in(alice, sub="user-alice")
-        self.sign_in(bob, sub="user-bob")
-        for client in (alice, bob):
-            self.assertEqual([f["id"] for f in client.get("/api/findings/").json()], [made["id"]])
+        created = alice.post("/api/workspace/keys/", {"name": "ci"}, content_type="application/json")
+        self.assertEqual(created.status_code, 201)
+        key = created.json()["key"]
+        self.assertTrue(key.startswith("kp_"))
+        self.assertNotIn("key", alice.get("/api/workspace/keys/").json()[0])  # shown once, never again
+        scanner = self.client_class()
+        sent = scanner.post("/api/analyze/", {"credential": make_token()}, content_type="application/json",
+                            HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(sent.status_code, 201, sent.content)
+        self.assertEqual([f["id"] for f in alice.get("/api/findings/").json()], [sent.json()["id"]])
+        # a key can send, but never read
+        self.assertEqual(scanner.get("/api/findings/", HTTP_AUTHORIZATION=f"Bearer {key}").status_code, 403)
+        # revoked keys stop working at once
+        alice.delete(f"/api/workspace/keys/{created.json()['id']}/")
+        again = scanner.post("/api/analyze/", {"credential": make_token()}, content_type="application/json",
+                             HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(again.status_code, 401)
+
+    def test_a_signed_in_browser_can_only_change_things_from_the_site(self):
+        self.sign_in(self.client, sub="user-alice")
+        pk = self.client.post("/api/analyze/", {"credential": make_token()}, content_type="application/json").json()["id"]
+        evil = self.client.patch(f"/api/findings/{pk}/", {"resolution": "rotated"}, content_type="application/json",
+                                 HTTP_ORIGIN="https://evil.example")
+        self.assertEqual(evil.status_code, 403)
+        self.client.defaults.pop("HTTP_ORIGIN")
+        no_origin = self.client.patch(f"/api/findings/{pk}/", {"resolution": "rotated"},
+                                      content_type="application/json")
+        self.assertEqual(no_origin.status_code, 403)
+        self.assertEqual(self.client.get(f"/api/findings/{pk}/").json()["resolution"], "open")

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { Badge } from "../components/ui";
 import { mockFindings, mockReport } from "../mock";
 import { title as findingName } from "../pages/Findings";
 import { Bloom, Tabs } from "./extras";
@@ -22,13 +23,14 @@ function Section({ id, title, note, children }: { id: string; title: string; not
 const CHECKS = [
   ["Signature", "Verified with the public keys the issuer publishes.", "Tokens"],
   ["Certificate authority", "Did the CA in the file sign the server's certificate?", "Kubeconfigs"],
-  ["Owner", "Ranked low, medium or high, with the reason shown.", "Both"],
-  ["Expiry", "Read from the token itself.", "Tokens"],
-  ["Revocation", "Not checked. That is why results say possibly live.", "Neither"],
+  ["Owner", "The registered owner, proven by a one-time code, or a guess with its reason.", "Both"],
+  ["Still alive?", "Re-checked from outside: a removed signing key, a deleted cluster, a new CA, expiry. Seen twice before it counts.", "Both"],
+  ["Inside the cluster", "The owner's agent checks the pod, Secret or service account it depends on, and what it may do.", "Owners"],
+  ["Logging in with it", "Never. Not to check it, not to prove it dead.", "Nothing"],
 ];
 
 const CELLS = 8;
-const RUNNABLE = CHECKS.length - 1; // revocation is never run
+const RUNNABLE = CHECKS.length - 1; // logging in is never run
 
 export function Checks() {
   const [ref, seen] = useInView<HTMLTableElement>();
@@ -78,9 +80,9 @@ export function Checks() {
 const COMPARE = [
   ["Gets into a system that isn't yours", "Yes", "No"],
   ["Leaves a login in their audit log", "Yes", "No"],
-  ["Who to contact", "You dig around inside", "Likely owner, with evidence"],
-  ["Report for the owner", "You write it", "Drafted for you"],
-  ["Confirms it still works", "Yes", "No"],
+  ["Who to contact", "You dig around inside", "The registered owner, sent through KubeProof"],
+  ["Kills it", "Only the owner can, if they read your email", "The owner's agent, when they allow it"],
+  ["Proves it is dead", "Log in again and see it fail", "A signed certificate anyone can check"],
 ];
 
 export function Compare() {
@@ -130,6 +132,17 @@ token.txt:1
   ca match     not_checked
   status       possibly_live`,
   },
+  Agent: {
+    command: "kubeproof-agent run -config agent.json -allow-kill",
+    text: `$ kubeproof-agent run -config agent.json -allow-kill
+kubeproof-agent 0.1.0: checking for kubeproof.example
+finding 12 (legacy_secret): alive, action kill_refused
+  a pod still mounts the Secret: ci/builder
+finding 14 (bound_pod): dead, action killed
+  deleted payments/deployer-6b7f9c-x2k4q
+  (its ReplicaSet starts a new one)
+  death certificate signed`,
+  },
   API: {
     command: "POST http://localhost:8000/api/analyze/",
     text: `POST /api/analyze/
@@ -171,12 +184,12 @@ export function Developers() {
   }
 
   return (
-    <Section id="developers" title="Scanner and API" note="A Go tool with no third-party packages scans a folder. The API takes one credential and returns one finding.">
+    <Section id="developers" title="Scanner, agent and API" note="Two Go tools with no third-party packages: the scanner finds leaks, the agent checks and kills them inside the owner's cluster.">
       <div className="px-drop bg-code text-code-ink [--edge:var(--color-ink)]">
         <div className="flex items-center gap-6 border-b border-white/10 px-5">
           <Tabs
             dark
-            tabs={[["Scanner", "Scanner"], ["API", "API"]]}
+            tabs={[["Scanner", "Scanner"], ["Agent", "Agent"], ["API", "API"]]}
             value={tab}
             onChange={(name) => { setTab(name); setTyped(0); }}
           />
@@ -196,10 +209,11 @@ export function Developers() {
 }
 
 const QUESTIONS = [
-  ["Does it log in to the cluster?", "No. It uses public keys and the server's certificate, not your credential."],
-  ["Do you store what I paste?", "No. Only a fingerprint and the results are saved."],
-  ["Can it tell me a credential was revoked?", 'No. That is why results say "possibly live".'],
-  ["Which clusters work best?", "GKE tokens name the project and cluster. A self-managed token often says little, and a kubeconfig says more."],
+  ["Does it log in to the cluster?", "No. It uses public keys, the server's certificate, and the owner's own cluster answering about its own objects."],
+  ["Do you store what I paste?", "No. Only a fingerprint and the results. Guessable secrets get a keyed fingerprint."],
+  ["How can you know it is dead without trying it?", "Public signs, each seen twice: the issuer drops the signing key, the cluster is deleted, the CA is replaced, or it expires. Or the owner's agent sees that the pod, Secret or service account it depends on is gone, and signs what it saw."],
+  ["What can the agent change in my cluster?", "Nothing, unless you start it with -allow-kill and turn kills on. Then it deletes only the exact pod or Secret (matched by UID or a salted hash) that keeps the leaked credential working, only when nothing depends on it, at most 10 an hour."],
+  ["Which clusters work?", "GKE, EKS and AKS tokens are proven from outside. Any cluster with the agent installed, self-managed ones too, can be checked from inside."],
 ];
 
 export function Faq() {
@@ -221,8 +235,8 @@ export function Faq() {
 export function Product() {
   return (
     <section id="product" className="scroll-mt-16 border-b-2 border-line py-20 lg:py-28">
-      <h2 className={`text-[33px] leading-[1.15] lg:text-[44px] ${heading}`}>Every leak in one list</h2>
-      <p className="mt-4 mb-10 max-w-xl text-muted">Which cluster, whose it likely is, and what was proven. Select a row to open it.</p>
+      <h2 className={`text-[33px] leading-[1.15] lg:text-[44px] ${heading}`}>Every leak, and whether it still works</h2>
+      <p className="mt-4 mb-10 max-w-xl text-muted">Which cluster, whose it is, what was proven, and whether it is dead yet. Select a row to open it.</p>
       <div className="px-drop bg-panel">
         <div className="flex items-center justify-between border-b-[3px] border-ink px-4 py-3 font-pixel text-sm">
           <span>Findings</span>
@@ -235,10 +249,7 @@ export function Product() {
                 <span className="font-pixel text-base break-all">{findingName(f)}</span>
                 <span className="order-3 text-sm text-muted md:order-none">{f.owners[0]?.name ?? "Owner not found"}</span>
                 <span className="order-4 text-right text-sm md:order-none md:text-left">{PROOF(f.signature, f.ca_match)}</span>
-                <span className="inline-flex items-center justify-self-end gap-2 font-pixel text-xs">
-                  <i className={`size-2.5 ${f.status === "possibly_live" ? "bg-accent" : "bg-muted"}`} aria-hidden="true" />
-                  {f.status === "possibly_live" ? "Possibly live" : f.status === "expired" ? "Expired" : "Unknown"}
-                </span>
+                <span className="justify-self-end font-pixel text-xs"><Badge value={f.liveness} /></span>
               </Link>
             </li>
           ))}
@@ -252,16 +263,16 @@ const PROOF = (signature: string, ca: string) =>
   signature === "verified" ? "Signature verified" : ca === "matched" ? "Certificate matched" : signature === "failed" ? "Signature failed" : "Not verified";
 
 const ROADMAP: [string, string, string[]][] = [
-  ["Built", "bg-ok", ["Token and kubeconfig analysis", "Signature and certificate checks", "Folder scanner in Go", "Risk level with reasons", "Saved findings and reports"]],
-  ["Next", "bg-accent", ["Testing on a GKE cluster", "Login for the dashboard"]],
-  ["Later", "bg-muted", ["Accounts and team workspaces", "Watching repositories for leaks", "Alerts sent to owners"]],
+  ["Built", "bg-ok", ["Scanner and CI check", "Proof without logging in", "Owners registered by proof of control", "Agent inside the owner's cluster", "Signed death certificates and a hash-chained ledger", "Workspaces and scanner keys"]],
+  ["Next", "bg-accent", ["Helm chart for the agent", "GitHub App that checks pull requests", "Slack and PagerDuty alerts", "Row-level security in Postgres"]],
+  ["Later", "bg-muted", ["The same kill switch for other credentials a company issues itself: internal CAs, SSH CAs, databases, Vault tokens", "Feeds from leak finders"]],
 ];
 
 export function Roadmap() {
   return (
     <section id="roadmap" className="scroll-mt-16 border-b-2 border-line py-20 lg:py-28">
       <h2 className={`text-[33px] leading-[1.15] lg:text-[44px] ${heading}`}>Where it goes next</h2>
-      <p className="mt-4 mb-10 max-w-xl text-muted">A hackathon build today, planned as a service for teams.</p>
+      <p className="mt-4 mb-10 max-w-xl text-muted">Kubernetes first, because every cluster is its own issuer and nobody else can kill its keys.</p>
       <div className="grid gap-8 lg:grid-cols-3">
         {ROADMAP.map(([when, color, items]) => (
           <Bloom key={when} className="px m-[3px] bg-panel [--edge:var(--color-line)]">
@@ -276,5 +287,66 @@ export function Roadmap() {
         ))}
       </div>
     </section>
+  );
+}
+
+const EVIDENCE: [string, string, string, string][] = [
+  ["64%", "of valid secrets leaked in 2022 still worked in 2026.", "GitGuardian, State of Secrets Sprawl 2026",
+    "https://www.gitguardian.com/state-of-secrets-sprawl-report-2026"],
+  ["81%", "of leaked keys reported to their owners still worked six months later.", "Truffle Security, 2025 study",
+    "https://www.bleepingcomputer.com/news/security/truffle-security-launches-program-to-revoke-14-million-live-secrets/"],
+  ["72% to 11%", "of leaked Google Cloud keys left active, once Google stopped only notifying owners and disabled the keys itself.",
+    "Google, as reported by Truffle Security", "https://www.bleepingcomputer.com/news/security/truffle-security-launches-program-to-revoke-14-million-live-secrets/"],
+  ["5.8%", "of 35,832 security reports sent to site owners were ever received.", "Stock et al., USENIX Security 2016",
+    "https://www.usenix.org/conference/usenixsecurity16/technical-sessions/presentation/stock"],
+];
+
+/** Why this matters, in other people's numbers, each with its source. */
+export function Evidence() {
+  return (
+    <Section id="why" title="Finding leaks is solved. Killing them is not." note="Telling owners rarely works. What works is the issuer killing the key. In Kubernetes every cluster is its own issuer, and it cannot even revoke a client certificate.">
+      <div className="grid gap-6 sm:grid-cols-2">
+        {EVIDENCE.map(([number, text, source, href]) => (
+          <figure key={number} className="border-t-[3px] border-ink pt-4">
+            <p className="font-pixel text-[33px] leading-none">{number}</p>
+            <p className="mt-3">{text}</p>
+            <figcaption className="mt-2 text-sm text-muted">
+              <a href={href} className="underline decoration-line underline-offset-4 hover:text-ink">{source}</a>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+      <p className="mt-8 max-w-2xl text-sm text-muted">
+        Kubernetes has no way to revoke a client certificate (CIS Kubernetes Benchmark, 3.1.1), and the usual way to check a
+        leaked cluster key is to log in with it. That leaves whoever finds one with no safe way to act, and the owner with
+        no way to prove the fix worked.
+      </p>
+    </Section>
+  );
+}
+
+const LOOP: [string, string][] = [
+  ["Find", "The scanner reads repos, CI logs and Helm values, also inside base64, and fails the build when it finds one."],
+  ["Prove", "Its signature is checked against the cluster's public keys, or its CA against the server. Nobody logs in."],
+  ["Route", "If the cluster's owner registered, the leak goes to them through KubeProof, not into an inbox nobody reads."],
+  ["Kill", "The owner's agent checks inside the cluster and, if they allow it, deletes the one pod or Secret that keeps it working."],
+  ["Prove it dead", "KubeProof signs a certificate. Anyone can check it, and nobody had to use the credential to get it."],
+];
+
+export function Loop() {
+  return (
+    <Section id="loop" title="From leak to proof of death" note="Every step without using the credential. The agent is open source and changes nothing unless the owner allows it.">
+      <ol className="space-y-6">
+        {LOOP.map(([name, text], i) => (
+          <li key={name} className="grid grid-cols-[48px_1fr] gap-4 border-b border-line pb-6 last:border-b-0">
+            <span className="font-pixel text-[22px] text-accent">{String(i + 1).padStart(2, "0")}</span>
+            <span>
+              <span className="block font-pixel text-lg">{name}</span>
+              <span className="mt-1 block text-muted">{text}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </Section>
   );
 }

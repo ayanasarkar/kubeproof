@@ -2,6 +2,7 @@
 
     python manage.py evaluate
     python manage.py evaluate --scanner ../scanner/kubeproof-scan    # adds the scanner table
+    python manage.py evaluate --agent ../agent/kubeproof-agent       # adds the agent's decisions
 
 All network connections are blocked while it runs, and each one tried is counted.
 The cloud providers' public key pages are simulated with keys made here, so the
@@ -24,9 +25,12 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.test import override_settings
 
+from ... import liveness
 from ...analyze import analyze
-from ...models import RegisteredCluster
+from ...models import RegisteredCluster, Workspace
+from ...verify import HttpStatus
 from ...testutil import b64, eks_token, key_pem, kubeconfig, make_cert
 
 GKE = "https://container.googleapis.com/v1/projects/eval-shop-prod/locations/asia-south1/clusters/payments"
@@ -76,47 +80,60 @@ def eks_cli_kubeconfig():
     })
 
 
-# (what it is, credential, expected risk, expected signature, expected status)
+# (what it is, credential, expected risk, expected signature, expected status, expected liveness)
 CASES = [
-    ("GKE token", lambda: token(GKE), "high", "verified", "possibly_live"),
-    ("GKE token, signed by someone else", lambda: token(GKE, OTHER), "low", "failed", "unknown"),
-    ("GKE token, expired", lambda: token(GKE, hours=-1), "low", "verified", "expired"),
-    ("GKE token, signing key rotated away", lambda: token(GKE, kid="old"), "medium", "not_checked", "unknown"),
-    ("EKS token (service account)", lambda: token(EKS), "high", "verified", "possibly_live"),
-    ("AKS token", lambda: token(AKS), "high", "verified", "possibly_live"),
+    ("GKE token", lambda: token(GKE), "high", "verified", "possibly_live", "possibly_live"),
+    ("GKE token, signed by someone else", lambda: token(GKE, OTHER), "low", "failed", "unknown", "invalid"),
+    ("GKE token, expired", lambda: token(GKE, hours=-1), "low", "verified", "expired", "dead"),
+    ("GKE token, signing key rotated away", lambda: token(GKE, kid="old"), "medium", "not_checked", "unknown", "unknown"),
+    ("EKS token (service account)", lambda: token(EKS), "high", "verified", "possibly_live", "possibly_live"),
+    ("AKS token", lambda: token(AKS), "high", "verified", "possibly_live", "possibly_live"),
     ("GKE token, cluster owner registered", lambda: token(GKE, sub="system:serviceaccount:ci:runner"),
-     "high", "verified", "possibly_live"),
+     "high", "verified", "possibly_live", "possibly_live"),
     ("Legacy token in kube-system, no expiry",
      lambda: token("kubernetes/serviceaccount", OTHER, hours=None, sub="system:serviceaccount:kube-system:ci"),
-     "high", "not_checked", "unknown"),
+     "high", "not_checked", "unknown", "unknown"),
     ("Self-managed cluster token", lambda: token("https://k8s.internal.example.com", OTHER),
-     "medium", "not_checked", "unknown"),
+     "medium", "not_checked", "unknown", "unknown"),
     ("Token pointing at a cloud metadata address", lambda: token("http://169.254.169.254/latest", OTHER),
-     "medium", "not_checked", "unknown"),
+     "medium", "not_checked", "unknown", "unknown"),
     ("Admin kubeconfig (system:masters)", lambda: kubeconfig(SHOP, admin_user()),
-     "critical", "not_checked", "unknown"),
+     "critical", "not_checked", "unknown", "unknown"),
     ("Client certificate without its key",
      lambda: kubeconfig(SHOP, {"client-certificate-data": admin_user()["client-certificate-data"]}),
-     "low", "not_checked", "unknown"),
+     "low", "not_checked", "unknown", "no_secret"),
     ("kind cluster admin on 127.0.0.1",
      lambda: kubeconfig("https://127.0.0.1:43215", admin_user("kubeadm:cluster-admins"), name="kind-kind"),
-     "low", "not_checked", "unknown"),
+     "low", "not_checked", "unknown", "unknown"),
     ("k3s admin on 127.0.0.1", lambda: kubeconfig("https://127.0.0.1:6443", admin_user(), name="default"),
-     "critical", "not_checked", "unknown"),
+     "critical", "not_checked", "unknown", "unknown"),
     ("Static token kubeconfig", lambda: kubeconfig(SHOP, {"token": "s3cr3t-static-token-value"}),
-     "high", "not_checked", "unknown"),
+     "high", "not_checked", "unknown", "unknown"),
     ("Bootstrap token kubeconfig", lambda: kubeconfig(SHOP, {"token": "abcdef.0123456789abcdef"}),
-     "medium", "not_checked", "unknown"),
+     "medium", "not_checked", "unknown", "unknown"),
     ("OIDC refresh token kubeconfig",
      lambda: kubeconfig(SHOP, {"auth-provider": {"name": "oidc", "config": {"refresh-token": "r3fr3sh"}}}),
-     "high", "not_checked", "unknown"),
-    ("kubeconfig from the aws CLI (no secret)", eks_cli_kubeconfig, "low", "not_checked", "unknown"),
+     "high", "not_checked", "unknown", "unknown"),
+    ("kubeconfig from the aws CLI (no secret)", eks_cli_kubeconfig, "low", "not_checked", "unknown", "no_secret"),
     ("kubeconfig from gcloud (no secret)",
      lambda: kubeconfig("https://34.100.1.2", {"exec": {"command": "gke-gcloud-auth-plugin"}},
                         name="gke_shop-prod-4411_asia-south1_web"),
-     "low", "not_checked", "unknown"),
-    ("EKS token, 2 minutes old", lambda: eks_token(minutes_ago=2), "high", "not_checked", "unknown"),
-    ("EKS token, an hour old", lambda: eks_token(minutes_ago=60), "low", "not_checked", "expired"),
+     "low", "not_checked", "unknown", "no_secret"),
+    ("EKS token, 2 minutes old", lambda: eks_token(minutes_ago=2), "high", "not_checked", "unknown", "unknown"),
+    ("EKS token, an hour old", lambda: eks_token(minutes_ago=60), "low", "not_checked", "expired", "dead"),
+]
+
+# Public signs of death. Each runs the real re-check logic on a verified GKE token, with what
+# the provider answers on each check simulated. (name, answers on each check, confirm seconds, expected)
+LIFECYCLE = [
+    ("The signing key is removed from the issuer", [set(), set()], 0, "dead"),
+    ("The cluster is deleted (its issuer page answers 404)", [HttpStatus(404), HttpStatus(404)], 0, "dead"),
+    ("The issuer answers HTTP 500", [HttpStatus(500), HttpStatus(500)], 0, "possibly_live"),
+    ("The issuer times out", [TimeoutError(), TimeoutError()], 0, "possibly_live"),
+    ("The issuer answers with something that is not a key list", [ValueError(), ValueError()], 0, "possibly_live"),
+    ("The key is missing once, then back, then missing again", [set(), {"k1"}, set()], 0, "possibly_live"),
+    ("Nothing changes", [{"k1"}, {"k1"}], 0, "possibly_live"),
+    ("The key is gone, but the second check comes too soon", [set(), set()], 600, "possibly_live"),
 ]
 
 SCANNER_EXPECTED = {
@@ -153,6 +170,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--output", default=str(Path(settings.BASE_DIR).parent / "EVALUATION.md"))
         parser.add_argument("--scanner", help="path to a built kubeproof-scan, to add the scanner table")
+        parser.add_argument("--agent", help="path to a built kubeproof-agent, to add its decisions")
 
     def handle(self, *args, **options):
         cache.clear()
@@ -167,30 +185,61 @@ class Command(BaseCommand):
                 patch.object(socket.socket, "connect", blocked), \
                 patch.object(socket.socket, "connect_ex", blocked), \
                 patch.object(settings, "LOCAL_JWKS_FILE", ""), patch.object(settings, "ALLOWED_TEST_HOSTS", []):
-            for name, make, risk, signature, status in CASES:
+            for name, make, risk, signature, status, alive in CASES:
                 with transaction.atomic():
+                    workspace = Workspace.objects.create(name="evaluation")
                     if "owner registered" in name:
-                        RegisteredCluster.objects.create(owner_name="Eval Shop", contact="security@shop.example",
-                                                         method="token", issuer=GKE)
+                        RegisteredCluster.objects.create(workspace=workspace, owner_name="Eval Shop",
+                                                         contact="security@shop.example", method="token", issuer=GKE)
                     start = time.perf_counter()
-                    finding = analyze(make(), source="evaluation")
+                    finding = analyze(make(), source="evaluation", workspace=workspace)
                     times.append((time.perf_counter() - start) * 1000)
-                    ok = (finding.risk, finding.signature, finding.status) == (risk, signature, status)
+                    got = (finding.risk, finding.signature, finding.status, finding.liveness)
+                    ok = got == (risk, signature, status, alive)
                     passed += ok
-                    rows.append((name, finding, ok, (risk, signature, status)))
+                    rows.append((name, finding, ok, (risk, signature, status, alive)))
                     transaction.set_rollback(True)
+            lifecycle_rows = self.run_lifecycle()
 
         scanner_rows = self.run_scanner(options.get("scanner"))
-        text = self.render(rows, times, passed, attempts, scanner_rows)
+        agent = self.run_agent(options.get("agent"))
+        text = self.render(rows, times, passed, attempts, scanner_rows, lifecycle_rows, agent)
         Path(options["output"]).write_text(text, encoding="utf-8")
-        failed = [r for r in rows if not r[2]] + [r for r in scanner_rows if not r[-1]]
+        failed = [r for r in rows if not r[2]] + [r for r in scanner_rows if not r[-1]] + \
+            [r for r in lifecycle_rows if not r[-1]] + ([1] if agent and agent["passed"] != agent["total"] else [])
         self.stdout.write(f"{passed}/{len(rows)} verdicts as expected, {len(attempts)} network connections tried. "
                           f"Wrote {options['output']}")
         if failed or attempts:
             for name, finding, _, expected in [r for r in rows if not r[2]]:
-                self.stdout.write(f"  MISMATCH {name}: got {(finding.risk, finding.signature, finding.status)}, "
+                self.stdout.write(f"  MISMATCH {name}: got {(finding.risk, finding.signature, finding.status, finding.liveness)}, "
                                   f"expected {expected}")
+            for name, got, expected, _ in [r for r in lifecycle_rows if not r[-1]]:
+                self.stdout.write(f"  MISMATCH {name}: got {got}, expected {expected}")
             raise CommandError("The evaluation did not match what was expected.")
+
+    def run_lifecycle(self):
+        rows = []
+        for name, answers, confirm, expected in LIFECYCLE:
+            with transaction.atomic(), override_settings(DEAD_CONFIRM_SECONDS=confirm):
+                finding = analyze(token(GKE), source="evaluation", workspace=Workspace.objects.create(name="evaluation"))
+                with patch("findings.liveness.verify.current_kids", side_effect=answers):
+                    for _ in answers:
+                        change = liveness.recheck_public(finding)
+                        if change:
+                            from ...lifecycle import transition
+                            transition(finding, *change[:3], kind="rechecked", evidence=change[3])
+                got = finding.liveness
+                rows.append((name, got, expected, got == expected))
+                transaction.set_rollback(True)
+        return rows
+
+    def run_agent(self, agent):
+        if not agent:
+            return None
+        result = subprocess.run([agent, "selftest", "-json"], capture_output=True, text=True, timeout=120)
+        if result.returncode not in (0, 1):
+            raise CommandError(f"The agent selftest failed: {result.stderr.strip()}")
+        return json.loads(result.stdout)
 
     def run_scanner(self, scanner):
         if not scanner:
@@ -211,7 +260,7 @@ class Command(BaseCommand):
                      None, "kube/eks-config.yaml" not in found))
         return rows
 
-    def render(self, rows, times, passed, attempts, scanner_rows):
+    def render(self, rows, times, passed, attempts, scanner_rows, lifecycle_rows=(), agent=None):
         lines = [
             "# KubeProof evaluation",
             "",
@@ -226,12 +275,44 @@ class Command(BaseCommand):
             "simulated with keys made here. The signature checks run KubeProof's real code, including",
             "its address allow list. See \"Real cluster checks\" for runs against real providers.",
             "",
-            "| Credential | Signature | Status | Risk | Cluster | Likely owner | As expected |",
-            "|---|---|---|---|---|---|---|",
+            "| Credential | Signature | Status | Alive? | Risk | Cluster | Likely owner | As expected |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for name, f, ok, _ in rows:
-            lines.append(f"| {name} | {f.signature} | {f.status} | {f.risk} | {cluster_text(f)} | "
+            lines.append(f"| {name} | {f.signature} | {f.status} | {f.liveness} | {f.risk} | {cluster_text(f)} | "
                          f"{owner_text(f)} | {'yes' if ok else 'NO'} |")
+        if lifecycle_rows:
+            false_dead = sum(1 for _, got, expected, _ in lifecycle_rows if got == "dead" and expected != "dead")
+            ok_count = sum(1 for r in lifecycle_rows if r[-1])
+            lines += [
+                "",
+                "## Public signs of death",
+                "",
+                f"**{ok_count} of {len(lifecycle_rows)}** re-check scenarios as expected. "
+                f"**Live credentials called dead: {false_dead}.** A sign of death must be seen on two checks,",
+                "`DEAD_CONFIRM_SECONDS` apart (300 by default), and a provider error is never a sign of death.",
+                "Each runs KubeProof's real re-check code on a verified GKE token; what the provider answers is simulated.",
+                "",
+                "| What happens at the issuer | Verdict | Expected | As expected |",
+                "|---|---|---|---|",
+            ]
+            for name, got, expected, ok in lifecycle_rows:
+                lines.append(f"| {name} | {got} | {expected} | {'yes' if ok else 'NO'} |")
+        if agent:
+            lines += [
+                "",
+                "## The agent's decisions inside the cluster",
+                "",
+                f"`kubeproof-agent selftest` runs every decision against a simulated Kubernetes API: "
+                f"**{agent['passed']} of {agent['total']}** as expected, "
+                f"**live credentials called dead: {agent['false_dead']}**. Errors and missing permissions give",
+                "\"unknown\", never \"dead\". Kills happen only when the owner allows them and nothing depends on the object.",
+                "",
+                "| Situation in the cluster | Verdict / action | As expected |",
+                "|---|---|---|",
+            ]
+            for row in agent["rows"]:
+                lines.append(f"| {row['name']} | {row['got']} | {'yes' if row['ok'] else 'NO'} |")
         if scanner_rows:
             found = sum(1 for r in scanner_rows if r[2] and r[3])
             lines += [

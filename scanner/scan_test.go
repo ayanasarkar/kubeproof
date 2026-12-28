@@ -273,6 +273,43 @@ func TestOnlyLocalBackend(t *testing.T) {
 	}
 }
 
+func TestHostedBackendNeedsOptInHTTPSAndKey(t *testing.T) {
+	if checkAPIRemote("https://kubeproof.example.com/api", false) == nil {
+		t.Error("a hosted backend was allowed without -allow-remote")
+	}
+	if checkAPIRemote("http://kubeproof.example.com/api", true) == nil {
+		t.Error("plain http to a hosted backend was allowed")
+	}
+	if err := checkAPIRemote("https://kubeproof.example.com/api", true); err != nil {
+		t.Error(err)
+	}
+	var errOut bytes.Buffer
+	if code := run([]string{"-send", "-allow-remote", "-api", "https://kubeproof.example.com/api", t.TempDir()}, io.Discard, &errOut); code != 2 ||
+		!strings.Contains(errOut.String(), "-key") {
+		t.Errorf("-allow-remote without a key must refuse: exit %d, %s", code, errOut.String())
+	}
+}
+
+func TestSendCarriesTheWorkspaceKey(t *testing.T) {
+	var auth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"signature":"verified","ca_match":"not_checked","status":"possibly_live","liveness":"possibly_live","risk":"high","owners":[]}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	write(t, dir, "token.txt", []byte(legacyToken))
+	var out bytes.Buffer
+	run([]string{"-send", "-key", "kp_test", "-api", server.URL + "/api", dir}, &out, io.Discard)
+	if auth != "Bearer kp_test" {
+		t.Fatalf("Authorization header was %q", auth)
+	}
+	if !strings.Contains(out.String(), "alive?       possibly_live") {
+		t.Fatal(out.String())
+	}
+}
+
 func TestDemoFolder(t *testing.T) {
 	found, _, err := scanDir("testdata/demo", ".kubeproofignore")
 	if err != nil {

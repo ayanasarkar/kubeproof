@@ -56,7 +56,8 @@ def explain(parsed, check, ca_result, sample_given):
     if parsed.cluster_from_names:
         notes.append("The cluster details come from names written in the file. Anyone can write those, so they "
                      "are hints, not proof.")
-    if secret != "none":
-        notes.append("Whether it has been revoked, and what it is allowed to do, were not checked: that would "
-                     "mean using it.")
+    if secret not in ("none", "client_cert_no_key"):
+        notes.append("KubeProof never logs in with it, so it cannot see whether it was revoked from outside. "
+                     "It re-checks public signs (expiry, the issuer's keys, the server's CA) over time, and the "
+                     "cluster's owner can check it from inside, and see what it may do, with the KubeProof agent.")
     return notes

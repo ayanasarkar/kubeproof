@@ -37,6 +37,23 @@ jobs:
       # KubeProof checks its own repo for leaked Kubernetes credentials
       - run: (cd scanner && go build -o ../kubeproof-scan .) && ./kubeproof-scan .
 
+  agent:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      # includes the shared DSSE vector: the agent and the server must sign identically
+      - run: go test -race ./...
+      # every decision against a simulated cluster; fails if a live credential is ever called dead
+      - run: go build -o kubeproof-agent . && ./kubeproof-agent selftest
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -55,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t kubeproof .
+      - run: docker build -t kubeproof-agent agent && docker run --rm kubeproof-agent selftest
       - name: Start the container and check the site, the API and the samples
         run: |
           docker run -d --name kubeproof -p 8000:8000 -e PRODUCTION=1 -e SECRET_KEY=ci-only-secret-key-0123456789 \
@@ -64,5 +82,7 @@ jobs:
           curl -fsS http://localhost:8000/ | grep -q '<div id="root"'
           curl -fsS http://localhost:8000/findings/1 | grep -q '<div id="root"'
           curl -fsS http://localhost:8000/api/samples/ | grep -q legacy-token
+          curl -fsS http://localhost:8000/api/keys/ | grep -q ed25519
+          curl -fsSI http://localhost:8000/api/health/ | grep -qi "content-security-policy"
       - if: failure()
         run: docker logs kubeproof
