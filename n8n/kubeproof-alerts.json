@@ -1,0 +1,150 @@
+{
+  "id": "KubeProofAlerts1",
+  "name": "KubeProof alerts to Discord",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kubeproof",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000001",
+      "name": "KubeProof alert",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "7c1d9e2a-3b4f-4a5c-8d6e-000000000001"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "secret",
+              "value": "change-me-to-N8N_WEBHOOK_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "discordWebhookUrl",
+              "value": "https://discord.com/api/webhooks/PASTE/YOURS",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000002",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('KubeProof alert').item.json.headers['x-kubeproof-secret'] }}",
+              "rightValue": "={{ $json.secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000003",
+      "name": "Secret matches?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turns KubeProof's alert into a short Discord message.\nconst f = $('KubeProof alert').first().json.body;\nconst settings = $('Settings').first().json;\nconst c = f.cluster;\nconst where = c ? [c.provider, c.name, c.location ? '(' + c.location + ')' : ''].filter(Boolean).join(' ') : 'not identified';\nconst owner = (f.owners || [])[0];\nconst lines = [\n  `KubeProof alert: ${String(f.risk).toUpperCase()} finding #${f.id}`,\n  `Cluster: ${where}`,\n  `Why: ${(f.risk_reasons || [])[0] || '-'}`,\n  `Likely owner: ${owner ? `${owner.name} (${owner.confidence})` + (owner.contact ? `, contact ${owner.contact}` : '') : 'unknown'}`,\n  `Found at: ${(f.sources || [])[0] || 'not given'}`,\n];\nif (f.url) lines.push(`Open: ${f.url}`);\nreturn [{ json: { content: lines.join('\\n'), discordWebhookUrl: settings.discordWebhookUrl } }];"
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000004",
+      "name": "Write the message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.discordWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content }) }}",
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000005",
+      "name": "Send to Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true } }}",
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000006",
+      "name": "Reply OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"wrong secret\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000007",
+      "name": "Reply 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [660, 420]
+    }
+  ],
+  "connections": {
+    "KubeProof alert": {
+      "main": [[{ "node": "Settings", "type": "main", "index": 0 }]]
+    },
+    "Settings": {
+      "main": [[{ "node": "Secret matches?", "type": "main", "index": 0 }]]
+    },
+    "Secret matches?": {
+      "main": [
+        [{ "node": "Write the message", "type": "main", "index": 0 }],
+        [{ "node": "Reply 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Write the message": {
+      "main": [[{ "node": "Send to Discord", "type": "main", "index": 0 }]]
+    },
+    "Send to Discord": {
+      "main": [[{ "node": "Reply OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "pinData": {}
+}

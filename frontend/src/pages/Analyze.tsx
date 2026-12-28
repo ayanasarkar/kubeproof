@@ -37,6 +37,7 @@ function Samples({ onPick, disabled }: { onPick: (sample: Sample) => void; disab
 // never in localStorage, the URL or the console.
 export default function Analyze() {
   const [text, setText] = useState("");
+  const [serverCert, setServerCert] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -60,12 +61,13 @@ export default function Analyze() {
     }
   }
 
-  async function analyze(credential: string, source?: string) {
+  async function analyze(credential: string, source?: string, cert?: string) {
     setLoading(true);
     setError("");
     try {
-      const finding = await api.analyze(credential, source);
+      const finding = await api.analyze(credential, source, cert);
       setText("");
+      setServerCert("");
       navigate(`/findings/${finding.id}`);
     } catch (e) {
       setText(""); // clear the secret after a failure too
@@ -100,8 +102,25 @@ export default function Analyze() {
           className="mt-3 block w-full resize-y border-2 border-line bg-bg p-3 font-mono text-sm text-ink disabled:opacity-50"
         />
         <input ref={fileInput} type="file" onChange={readFile} className="hidden" />
+        <details className="mt-3 text-sm">
+          <summary className="cursor-pointer text-muted">Add the API server's certificate (optional, for kubeconfigs)</summary>
+          <p className="mt-2 text-muted">
+            KubeProof compares it with the CA in the kubeconfig, which proves the file belongs to that server.
+            Get it with <code className="font-mono">openssl s_client -connect HOST:6443 -showcerts</code>: that is a TLS handshake, not a login.
+          </p>
+          <textarea
+            aria-label="Server certificate (PEM)"
+            value={serverCert}
+            onChange={(e) => setServerCert(e.target.value)}
+            disabled={loading}
+            rows={5}
+            spellCheck={false}
+            placeholder="-----BEGIN CERTIFICATE-----"
+            className="mt-2 block w-full resize-y border-2 border-line bg-bg p-3 font-mono text-sm text-ink disabled:opacity-50"
+          />
+        </details>
         <div className="mt-4 flex flex-wrap gap-3">
-          <Button onClick={() => analyze(text)} disabled={loading || !text.trim()}>Analyze</Button>
+          <Button onClick={() => analyze(text, undefined, serverCert)} disabled={loading || !text.trim()}>Analyze</Button>
           <Button variant="secondary" onClick={() => fileInput.current?.click()} disabled={loading}>
             Choose file
           </Button>

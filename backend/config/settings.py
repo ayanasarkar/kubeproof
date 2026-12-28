@@ -26,14 +26,22 @@ ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 
 INSTALLED_APPS = ["rest_framework", "corsheaders", "findings"]
 MIDDLEWARE = [
-    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",  # nosniff and friends
+    "whitenoise.middleware.WhiteNoiseMiddleware",  # the built website, when FRONTEND_DIST is set
+    "corsheaders.middleware.CorsMiddleware",
     "findings.http.no_store",
     "django.middleware.common.CommonMiddleware",
 ]
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 CORS_ALLOWED_ORIGINS = env_list("CORS_ORIGINS", "http://localhost:5173")
+
+# The built website (frontend/dist). When set, this server also serves the site, so the
+# site and the API share one address: one link to share, and the sign-in cookie just works.
+FRONTEND_DIST = os.getenv("FRONTEND_DIST", "").strip()
+STATIC_URL = "/static/"
+WHITENOISE_ROOT = FRONTEND_DIST or None
+WHITENOISE_IMMUTABLE_FILE_TEST = r"^.+-[0-9A-Za-z_-]{8,}\.(?:js|css|woff2?)$"  # Vite's hashed file names
 
 # The website's address: where SSOJet sends people back after sign-in, and the links in alerts.
 APP_BASE_URL = os.getenv("APP_BASE_URL", "").strip()
@@ -61,6 +69,7 @@ if any(_sso.values()):
 if PRODUCTION:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", "1") == "1"
+    SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]  # the host checks health over plain http inside its network
     if not SSOJET and os.getenv("ALLOW_NO_SIGN_IN") != "1":
         raise ImproperlyConfigured("Set the SSOJET_* variables for a public server, "
                                    "or ALLOW_NO_SIGN_IN=1 for a private demo.")

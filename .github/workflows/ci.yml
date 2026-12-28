@@ -49,3 +49,20 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t kubeproof .
+      - name: Start the container and check the site, the API and the samples
+        run: |
+          docker run -d --name kubeproof -p 8000:8000 -e PRODUCTION=1 -e SECRET_KEY=ci-only-secret-key-0123456789 \
+            -e ALLOW_NO_SIGN_IN=1 -e SECURE_SSL_REDIRECT=0 -e ALLOWED_HOSTS=localhost kubeproof
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/api/health/ && break; sleep 2; done
+          curl -fsS http://localhost:8000/api/health/
+          curl -fsS http://localhost:8000/ | grep -q '<div id="root"'
+          curl -fsS http://localhost:8000/findings/1 | grep -q '<div id="root"'
+          curl -fsS http://localhost:8000/api/samples/ | grep -q legacy-token
+      - if: failure()
+        run: docker logs kubeproof
