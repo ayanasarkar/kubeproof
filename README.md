@@ -158,8 +158,7 @@ Django REST Framework, Go, React and TypeScript, SSOJet (sign-in) and n8n (alert
 
 ## Team
 
-siGnal9: Ayana Sarkar (lead), Moyukh, Rajdeep and Tisha. Built for Craftathon by OSEN.
-
+siGnal9
 ## Documentation
 
 - [API.md](API.md): every endpoint and field
