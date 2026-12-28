@@ -2,8 +2,9 @@
 //
 // It finds service account tokens, EKS tokens and kubeconfigs that hold a secret,
 // also when they are indented inside other YAML or hidden in base64 (Kubernetes
-// Secrets, KUBE_CONFIG_DATA). It never prints a secret, and with -send it only
-// sends them to a KubeProof backend on this computer.
+// Secrets, KUBE_CONFIG_DATA). It never prints a secret. With -send it sends each one
+// to a KubeProof backend on this computer, or, only with -allow-remote and a workspace
+// API key, to a hosted KubeProof over https.
 //
 // Exit codes: 0 nothing found, 1 credentials found, 2 an error. That makes it a
 // CI check: `kubeproof-scan -json .` fails the build when it finds something.
@@ -28,6 +29,7 @@ type analysis struct {
 	Signature string `json:"signature"`
 	CAMatch   string `json:"ca_match"`
 	Status    string `json:"status"`
+	Liveness  string `json:"liveness"`
 	Risk      string `json:"risk"`
 	Owners    []struct {
 		Name       string `json:"name"`
@@ -35,8 +37,12 @@ type analysis struct {
 	} `json:"owners"`
 }
 
-// checkAPI only allows a backend on this computer, so secrets cannot leave it.
-func checkAPI(raw string) error {
+// checkAPI allows a backend on this computer, so secrets stay on it. A hosted KubeProof
+// needs -allow-remote, https and a workspace API key: sending leaked credentials off the
+// machine has to be a decision, never a default.
+func checkAPI(raw string) error { return checkAPIRemote(raw, false) }
+
+func checkAPIRemote(raw string, allowRemote bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("-api must be an http or https URL")
@@ -44,8 +50,14 @@ func checkAPI(raw string) error {
 	if u.User != nil {
 		return errors.New("-api must not contain a user name or password")
 	}
-	if ip := net.ParseIP(u.Hostname()); u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return errors.New("-api must point to this computer (localhost)")
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	if !allowRemote {
+		return errors.New("-api must point to this computer (localhost). For a hosted KubeProof, add -allow-remote and -key")
+	}
+	if u.Scheme != "https" {
+		return errors.New("a hosted KubeProof must be reached over https")
 	}
 	return nil
 }
@@ -57,12 +69,20 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func send(api, secret, source string) (*analysis, error) {
+func send(api, key, secret, source string) (*analysis, error) {
 	body, err := json.Marshal(map[string]string{"credential": secret, "source": source})
 	if err != nil {
 		return nil, err
 	}
-	res, err := client.Post(strings.TrimRight(api, "/")+"/analyze/", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(api, "/")+"/analyze/", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -91,13 +111,19 @@ func run(args []string, out, errOut io.Writer) int {
 	asJSON := flags.Bool("json", false, "print findings as JSON (scan only)")
 	prefix := flags.String("source-prefix", "", "put this before each file path in reports, e.g. github.com/org/repo@commit/")
 	ignoreName := flags.String("ignore-file", ".kubeproofignore", "file in the folder listing paths to skip (empty: none)")
+	key := flags.String("key", os.Getenv("KUBEPROOF_API_KEY"), "workspace API key (kp_...), needed when the backend has sign-in on; or set KUBEPROOF_API_KEY")
+	allowRemote := flags.Bool("allow-remote", false, "allow -api to be a hosted KubeProof (https, with -key)")
 	if flags.Parse(args) != nil || flags.NArg() != 1 || (*asJSON && *doSend) {
-		fmt.Fprintln(errOut, "usage: kubeproof-scan [-send | -json] [-api URL] [-source-prefix TEXT] [-ignore-file NAME] <folder>")
+		fmt.Fprintln(errOut, "usage: kubeproof-scan [-send | -json] [-api URL] [-key KEY] [-allow-remote] [-source-prefix TEXT] [-ignore-file NAME] <folder>")
 		return 2
 	}
 	if *doSend {
-		if err := checkAPI(*api); err != nil {
+		if err := checkAPIRemote(*api, *allowRemote); err != nil {
 			fmt.Fprintln(errOut, err)
+			return 2
+		}
+		if *allowRemote && *key == "" {
+			fmt.Fprintln(errOut, "-allow-remote needs -key: make a workspace API key under Settings")
 			return 2
 		}
 	}
@@ -134,7 +160,7 @@ func run(args []string, out, errOut io.Writer) int {
 		if !*doSend {
 			continue
 		}
-		result, err := send(*api, f.secret, sourceOf(*prefix, f))
+		result, err := send(*api, *key, f.secret, sourceOf(*prefix, f))
 		if err != nil {
 			fmt.Fprintf(out, "  proof        failed: %v\n", err)
 			code = 2
@@ -142,6 +168,9 @@ func run(args []string, out, errOut io.Writer) int {
 		}
 		fmt.Fprintf(out, "  signature    %s\n  ca match     %s\n  status       %s\n  risk         %s\n",
 			clean(result.Signature), clean(result.CAMatch), clean(result.Status), clean(result.Risk))
+		if result.Liveness != "" {
+			fmt.Fprintf(out, "  alive?       %s\n", clean(result.Liveness))
+		}
 		for _, owner := range result.Owners {
 			fmt.Fprintf(out, "  owner guess  %s (%s)\n", clean(owner.Name), clean(owner.Confidence))
 		}

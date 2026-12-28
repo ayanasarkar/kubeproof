@@ -1,0 +1,33 @@
+# Optional: lets the agent kill a leaked credential. Three locks must all be open:
+#   1. this role (delete pods and Secrets),
+#   2. the agent started with -allow-kill (enrolled with -allow-kill too),
+#   3. "Kill it when nothing depends on it" chosen for the cluster in KubeProof.
+#
+# Even then it deletes only the exact object the leaked credential depends on (pinned by UID,
+# or by a salted hash of the token it holds), only a pod that a controller will start again,
+# or a Secret no pod uses, and at most 10 objects an hour.
+#
+#   kubectl apply -f kill-addon.yaml
+#   kubectl -n kubeproof patch deployment kubeproof-agent --type json \
+#     -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"-allow-kill"}]'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeproof-agent-kill
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "secrets"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubeproof-agent-kill
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubeproof-agent-kill
+subjects:
+  - kind: ServiceAccount
+    name: kubeproof-agent
+    namespace: kubeproof

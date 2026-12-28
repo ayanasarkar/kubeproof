@@ -13,7 +13,13 @@ export function Card({ children, className = "" }: { children: ReactNode; classN
 }
 
 const LABELS: Record<string, [string, string]> = {
+  dead: ["Dead", "bg-ok"],
+  defanged: ["Defanged", "bg-ok"],
+  live: ["Live", "bg-bad"],
+  live_unrevocable: ["Live, can't be revoked", "bg-bad"],
   possibly_live: ["Possibly live", "bg-accent"],
+  invalid: ["Never worked", "bg-muted"],
+  no_secret: ["Nothing to kill", "bg-muted"],
   expired: ["Expired", "bg-muted"],
   unknown: ["Unknown", "bg-muted"],
   verified: ["Verified", "bg-ok"],
@@ -38,6 +44,14 @@ export function Badge({ value }: { value: string }) {
       {label}
     </span>
   );
+}
+
+/** How long, in words: 45 seconds, 12 minutes, 3 hours, 2 days. */
+export function duration(seconds: number) {
+  if (seconds < 120) return `${seconds} seconds`;
+  if (seconds < 7200) return `${Math.round(seconds / 60)} minutes`;
+  if (seconds < 172800) return `${Math.round(seconds / 3600)} hours`;
+  return `${Math.round(seconds / 86400)} days`;
 }
 
 export function Loader({ label }: { label: string }) {

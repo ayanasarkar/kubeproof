@@ -1,12 +1,12 @@
-// "A token becomes a cluster": pixels leave the leaked token, pass the three
-// checks KubeProof makes, and build the cluster's wheel. Nothing here logs in.
+// "A token becomes a cluster": pixels leave the leaked token, pass the checks
+// KubeProof makes, and build the cluster's wheel. Nothing here logs in.
 import { useEffect, useRef, useState } from "react";
 import { reducedMotion } from "./motion";
 
 const LOOP = 9000;
 const GRID = 4;
 const COUNT = 900;
-const CHECKS = ["Issuer", "Signature", "CA certificate"];
+const CHECKS = ["Issuer", "Signature", "Owner's agent"];
 const noise = (n: number) => Math.abs(Math.sin(n * 127.1) * 43758.5453) % 1;
 const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
@@ -148,7 +148,7 @@ export default function Trace() {
         <h2 className="max-w-4xl text-balance font-pixel text-[28px] leading-[1.15] lg:text-[44px]">One leaked token. Which cluster?</h2>
         <canvas ref={ref} className="mt-8 h-[640px] w-full min-[864px]:h-[300px]" aria-hidden="true" />
         <ol className="mt-6 grid grid-cols-2 gap-3 font-pixel text-sm md:grid-cols-4">
-          {[...CHECKS, "Likely owner: staging-1 (sample)"].map((name, i) => (
+          {[...CHECKS, "Dead: certificate signed (sample)"].map((name, i) => (
             <li key={name} className={`border-t-[3px] pt-3 ${passed > i ? (i === 3 ? "border-ok text-ok" : "border-accent") : "border-[#27272d] text-[#71717a]"}`}>{name}</li>
           ))}
         </ol>

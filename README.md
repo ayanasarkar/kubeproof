@@ -1,168 +1,158 @@
 # KubeProof
 
-**Whose cluster is this?**
+**The kill switch for leaked Kubernetes credentials.**
 
-KubeProof takes a leaked Kubernetes credential (a service account token, an EKS token or a
-kubeconfig) and tells you which cluster it belongs to, how urgent the leak is, and who to tell.
-It never logs in with the credential.
+A service account token or kubeconfig leaked into a repo, a CI log or a chat. KubeProof proves it is
+real, gets it to the cluster's owner, has the owner's own cluster kill it, and signs a certificate
+that it is dead. Nobody ever logs in with the credential, not to check it, and not to prove it dead.
 
 ![KubeProof landing page](docs/images/landing.png)
 
 ## Why
 
-Kubernetes credentials leak into public repositories, CI logs and chat. In one study, Aqua
-Security's researchers found exposed Kubernetes secrets from hundreds of organizations in public
-GitHub repositories, some left there for years ([Aqua Nautilus, 2023](https://www.aquasec.com/blog/the-ticking-supply-chain-attack-bomb-of-exposed-kubernetes-secrets/)).
-That study looked at registry credentials stored in Kubernetes Secrets. Cluster credentials have
-the same problem.
+Finding leaked secrets is solved. Getting them killed is not.
 
-Whoever finds such a key is stuck. The key rarely says plainly whose it is, and trying it would
-mean entering someone else's system. Secret scanners that check whether a key works do it by
-using the key. So most leaks go unreported.
+- 64% of valid secrets leaked in 2022 still worked in 2026 ([GitGuardian, 2026](https://www.gitguardian.com/state-of-secrets-sprawl-report-2026)).
+- 81% of leaked keys reported to their owners still worked six months later. What works is the
+  *issuer* killing the key: when Google started disabling leaked keys itself, the share left active
+  fell from 72% to 11% ([Truffle Security, 2026](https://www.bleepingcomputer.com/news/security/truffle-security-launches-program-to-revoke-14-million-live-secrets/)).
+- **Kubernetes has no issuer to ask.** Every cluster is its own issuer, there is no way to revoke a
+  client certificate (CIS Kubernetes Benchmark 3.1.1), and the usual way to check a leaked cluster
+  key is to log in with it.
 
-## What it does
+So whoever finds one has no safe way to act, and the owner has no way to prove the fix worked.
+The research behind this, with every source, is in [docs/PROBLEM.md](docs/PROBLEM.md).
 
-1. **Find.** `kubeproof-scan` searches a folder for tokens and kubeconfigs, including ones hidden
-   in base64 (Kubernetes Secrets, `KUBE_CONFIG_DATA`) or indented inside other YAML.
-2. **Prove.** It checks a token's signature against the cluster's *public* keys from GKE, EKS or
-   AKS, and can match a kubeconfig's CA against the API server's certificate.
-3. **Name.** It names the likely owner from the evidence (cloud project, account, certificate
-   names, server address), with a confidence level and the reason for each guess.
-4. **Report.** It writes a disclosure report: the risk and why, where the key was found, a proof
-   receipt the owner can check without trusting us, and a plain list of what could not be checked.
+## How it works
+
+```
+ kubeproof-scan           KubeProof                                      owner's cluster
+ (repo, CI, logs)   ─►  prove it is real ──► route to the owner ──►  kubeproof-agent
+                        (public keys, CA)    (registered, proven)    checks UIDs, hashes, RBAC
+                              │                                       kills it if allowed
+                              ▼                                              │
+                        re-check public signs ◄──── signed observation ─────┘
+                        (key removed, cluster gone, CA replaced, expiry)
+                              │
+                              ▼
+                     signed death certificate  ── anyone can verify, offline
+```
+
+1. **Find.** `kubeproof-scan` searches a folder for tokens and kubeconfigs, also inside base64
+   (Kubernetes Secrets, `KUBE_CONFIG_DATA`) and inside other YAML. It fails the build when it finds one.
+2. **Prove.** The token's signature is checked against the cluster's public keys (GKE, EKS, AKS), or
+   the kubeconfig's CA against the API server's certificate. No login.
+3. **Route.** Owners register their clusters by proving control (a token made for a one-time code, or
+   a certificate signed by their CA). A finder sends the leak to them through KubeProof.
+4. **Kill.** `kubeproof-agent` runs inside the owner's cluster. It asks the cluster whether the pod,
+   Secret or service account the token is bound to still exists with the same UID, whether a legacy
+   token's Secret still holds exactly this token (by salted hash), and what the identity may do
+   (SubjectAccessReview). If the owner allows it, it deletes the one object that keeps the credential
+   working, only when nothing depends on it.
+5. **Prove it dead.** From outside, KubeProof re-checks public signs, each seen on two checks before it
+   counts. When the credential is dead, KubeProof issues a DSSE-signed certificate carrying the agent's
+   own signed observation, and records it in a hash-chained ledger.
 
 ![A finding](docs/images/finding.png)
 
 ## What is different
 
-- **It never uses the credential.** It reads the key offline and fetches only public keys, from
-  an allow list of GKE, EKS and AKS addresses. It never says "live", only "possibly live",
-  because proving more would mean logging in.
-- **It says what it could not check.** A legacy token has no public keys, a self-managed cluster
-  doesn't publish them, a static token is not signed. Every finding says which applies.
-- **Owners can register their clusters,** but only by proving control: a token made for a
-  one-time KubeProof audience (which their own API server would refuse), or a certificate signed
-  by their CA. Neither proof is a working key. After that, any leak from their cluster names them
-  and shows their contact.
-- **One record per key.** The same secret found in two files, or as a token and inside a
-  kubeconfig, is one finding that lists every place it was seen.
+- **It never uses the credential.** Not to check it, not to kill it, not to prove it dead.
+- **It never calls a live credential dead.** Provider errors and missing permissions give "unknown".
+  A public sign of death must be seen twice, `DEAD_CONFIRM_SECONDS` apart. The owner's cluster can
+  overrule a public verdict, and the certificate is then withdrawn.
+- **The agent is small, open and careful.** Standard library Go only. Read-only by default. A kill
+  needs three locks open (an RBAC add-on, `-allow-kill`, and the owner's policy), is pinned to the exact
+  object by UID or hash, refuses bare pods and Secrets still in use, and stops at 10 an hour.
+- **Proof anyone can check.** Death certificates are DSSE envelopes signed with Ed25519, verified in the
+  browser or with `kubeproof-agent verify`, without trusting KubeProof.
+- **It says what it could not check.** Every finding lists its limits.
 
 ## Results
 
 From [EVALUATION.md](EVALUATION.md), regenerated by `python manage.py evaluate` and checked in CI:
 
-- **21 of 21** credential types got the expected verdict: signed, forged, expired and rotated
-  tokens; legacy and self-managed tokens; admin, static, bootstrap, OIDC and CLI kubeconfigs;
-  kind and k3s clusters; fresh and old EKS tokens.
-- **0 network connections** were made while analyzing them: every connection was blocked and counted.
-- The scanner found **4 of 4** credentials hidden the way real leaks are, and skipped the
-  kubeconfig that holds no secret.
-- About **2 ms** per analysis.
+| | Result |
+|---|---|
+| Credential types, each given the expected verdict | **21 of 21** |
+| Public re-check scenarios (key removed, cluster deleted, provider errors, flapping) | **8 of 8** |
+| Agent decisions inside a simulated cluster (UIDs, hashes, permissions, kills) | **22 of 22** |
+| Live credentials called dead, across all of them | **0** |
+| Network connections while analyzing | **0** |
+| Leaks found by the scanner, hidden the way real leaks are | **4 of 4** |
 
-The test credentials are generated, and the providers' public key pages are simulated.
-`scripts/gke-check.ps1` adds a row from a real GKE cluster.
+The credentials are generated, and the providers' key pages and the Kubernetes API are simulated.
+`scripts/gke-check.ps1` adds rows from a real GKE cluster; [DEMO.md](DEMO.md) shows the same loop on a
+real kind cluster. What is still unproven is listed in [docs/LIMITS.md](docs/LIMITS.md).
 
-## What it can tell you
-
-| What leaked | Proves it is real? | Names the owner? |
-|---|---|---|
-| GKE token | Yes, signature against Google's public keys | Project and cluster |
-| EKS token (service account) | Yes | Region, or the registered owner |
-| AKS token | Yes, when the cluster's OIDC issuer is on | Region and tenant, or the registered owner |
-| Legacy service account token | No: Kubernetes publishes no keys for these | Where it was found, or the registry |
-| Self-managed cluster token | No: such clusters rarely publish keys | The registry |
-| Kubeconfig with a client certificate | With the server's certificate, matched to the CA | Names in the server certificate |
-| Kubeconfig with a static token | No: the token is not signed | The server address |
-| Kubeconfig from the gcloud or aws CLI | Nothing to prove: it holds no secret | Project or account and cluster, from the file |
-| EKS token (`k8s-aws-v1.`) | Expiry only: it dies 15 minutes after it is made | Region |
-| kind or minikube kubeconfig | Local test cluster, rated low | - |
-
-## Try it
+## Try it on a laptop (no cluster needed)
 
 You need Python 3.12+, Node 22+ and Go 1.22+.
 
 ```bash
-# API
-cd backend
-python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python manage.py migrate
-python manage.py runserver
+# backend
+cd backend && python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt && python manage.py migrate
+python manage.py make_demo --out ../demo        # a pretend cluster's keys and a "leaked" token
+# start it with the three settings make_demo printed, e.g.:
+LOCAL_JWKS_FILE=../demo/jwks.json LOCAL_JWKS_ISSUER=https://kubernetes.default.svc.cluster.local \
+  DEAD_CONFIRM_SECONDS=30 python manage.py runserver
 
-# Website, in a second terminal
-cd frontend
-cp .env.example .env
-npm install
-npm run dev                                        # http://localhost:5173
+# website, in a second terminal
+cd frontend && cp .env.example .env && npm install && npm run dev   # http://localhost:5173
 ```
 
-On the Analyze page, choose any of the six samples. Every one is invented or already expired.
+Then follow [DEMO.md](DEMO.md): register the demo cluster, enroll an agent, scan `demo/ci`, run
+`kubeproof-agent demo-cluster`, and watch the finding go from *possibly live* to *dead* with a
+certificate. That is the whole loop in about three minutes.
 
-**The scanner:**
+## Use it for real
 
-```bash
-cd scanner
-go build -o kubeproof-scan .
-./kubeproof-scan testdata/demo                     # find leaks, print fingerprints only
-./kubeproof-scan -send testdata/demo               # also send them to your local API for proof
-```
-
-It sends credentials only to a KubeProof API on the same computer, and exits 1 when it finds
-something, so it works as a CI check:
-
-```yaml
-- run: (cd scanner && go build -o ../kubeproof-scan .) && ./kubeproof-scan -json .
-```
-
-**One container** (the website and the API on one address):
-
-```bash
-docker build -t kubeproof .
-docker run -p 8000:8000 -e PRODUCTION=1 -e SECRET_KEY=change-me -e ALLOW_NO_SIGN_IN=1 \
-  -e SECURE_SSL_REDIRECT=0 -e ALLOWED_HOSTS=localhost kubeproof
-```
-
-To put it online, see [DEPLOY.md](DEPLOY.md). `render.yaml` deploys it on Render in one step.
-
-## How it works
-
-```
-kubeproof-scan ──► POST /api/analyze/ ──► read offline ──► check signature ──► rate the risk ──► name the owner
-                         ▲                (parser.py)      (public keys only)    (risk.py)        (scoring.py,
-   website  ─────────────┘                                  (verify.py)                            registry.py)
-                                                                   │
-                         findings, disclosure report, n8n alert ◄──┘
-```
-
-- `backend/` Django REST API: parsing, signature checks, risk, owners, reports, registry and alerts.
-- `scanner/` the Go scanner.
-- `frontend/` React and TypeScript website.
-- `n8n/` an n8n workflow that posts high and critical findings to Discord.
+- **Scanner in CI:** `kubeproof-scan -json .` exits 1 when it finds a credential.
+  `-send -allow-remote -api https://<your KubeProof>/api` with a workspace key (`KUBEPROOF_API_KEY`)
+  sends findings to your workspace over https.
+- **Agent in your cluster:** see [deploy/agent/README.md](deploy/agent/README.md).
+- **The service:** one container ([Dockerfile](Dockerfile)), Postgres, SSOJet sign-in. See [DEPLOY.md](DEPLOY.md).
 
 ## Security
 
-- The credential is never stored or returned, only its SHA-256 fingerprint.
-- Public keys are fetched only from exact GKE, EKS and AKS issuer addresses, with no redirects,
-  and the key list must be on the same host. A token pointing at a cloud metadata address is
-  never contacted (tested).
-- The API server's certificate is fetched only from hosts on your own allow list.
-- YAML aliases are refused (they can freeze a server), input is capped at 64 KB, and every value
-  from a credential is cleaned before it reaches a report.
-- Alerts carry neither the credential nor its fingerprint.
-- Sign-in uses SSOJet's official SDK: an encrypted httpOnly cookie, so no token reaches the
-  browser's JavaScript. Set the `SSOJET_*` settings to turn it on.
+- The credential is never stored or returned. Long random secrets get a SHA-256 fingerprint;
+  guessable ones (static tokens, passwords) a keyed one, so they cannot be guessed back from it.
+- Public keys are fetched only from exact GKE, EKS and AKS issuer addresses, with no redirects; a
+  token pointing at a metadata address is never contacted. API servers are contacted only if on your allow list.
+- Workspaces isolate teams. Scanner keys can send findings but never read them; only their hash is kept.
+- Agents sign every request (Ed25519, timestamp, single-use nonce) and every observation (DSSE).
+- A signed-in browser can only change things from the site itself (SameSite cookie plus an Origin check).
+  Strict Content-Security-Policy, no framing, HSTS in production.
+- An owner's contact is shown only with proof that the credential came from their cluster, so a
+  made-up token cannot harvest contacts.
 
-## Built with
+The full threat model is [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-Django REST Framework, Go, React and TypeScript, SSOJet (sign-in) and n8n (alerts).
+## Repository
+
+| Folder | What |
+|---|---|
+| `backend/` | Django REST API: parsing, signature checks, liveness, agents, certificates, ledger, workspaces |
+| `scanner/` | `kubeproof-scan`, the Go scanner |
+| `agent/` | `kubeproof-agent`, the Go agent that runs in the owner's cluster |
+| `deploy/agent/` | Kubernetes manifests for the agent: read-only, plus two opt-in add-ons |
+| `frontend/` | React and TypeScript website |
+| `n8n/` | Discord alerts for urgent findings, deaths and confirmed live credentials |
+| `docs/` | The problem and its evidence, threat model, limits, architecture, product notes |
+
+Built with Django REST Framework, Go, React and TypeScript, SSOJet (sign-in) and n8n (alerts).
+
+## Documentation
+
+- [docs/PROBLEM.md](docs/PROBLEM.md): the problem statement and the research behind it
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, the agent protocol, the data model
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): what could go wrong, and what stops it
+- [docs/LIMITS.md](docs/LIMITS.md): what KubeProof cannot prove, said plainly
+- [docs/PRODUCT.md](docs/PRODUCT.md): who it is for and where it goes
+- [DEMO.md](DEMO.md): the three-minute demo, on a laptop or on kind
+- [API.md](API.md): every endpoint · [DEPLOY.md](DEPLOY.md): putting it online · [EVALUATION.md](EVALUATION.md): results · [CHANGES.md](CHANGES.md): what changed
 
 ## Team
 
 siGnal9
-## Documentation
-
-- [API.md](API.md): every endpoint and field
-- [DEPLOY.md](DEPLOY.md): putting it online
-- [EVALUATION.md](EVALUATION.md): results
-- [CHANGES.md](CHANGES.md): what changed recently
-- [n8n/README.md](n8n/README.md): Discord alerts

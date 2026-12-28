@@ -8,9 +8,18 @@ from .testutil import KubeProofTestCase
 class SignInTests(KubeProofTestCase):
     uses_ssojet = True
 
-    def test_reading_needs_sign_in_but_the_scanner_does_not(self):
+    def test_reading_and_sending_need_sign_in_or_a_key(self):
         token = jwt.encode({"sub": "system:serviceaccount:default:demo"}, "x" * 40, algorithm="HS256")
-        made = self.client.post("/api/analyze/", {"credential": token}, content_type="application/json")
+        anonymous = self.client.post("/api/analyze/", {"credential": token}, content_type="application/json")
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertIn("API key", anonymous.json()["error"])
+        made = self.client.post("/api/analyze/", {"credential": token}, content_type="application/json",
+                                HTTP_AUTHORIZATION="Bearer kp_not-a-real-key")
+        self.assertEqual(made.status_code, 401)
+        from .auth import local_workspace, new_api_key
+        _, key = new_api_key(local_workspace(), "ci", "test")
+        made = self.client.post("/api/analyze/", {"credential": token}, content_type="application/json",
+                                HTTP_AUTHORIZATION=f"Bearer {key}")
         self.assertEqual(made.status_code, 201)
         pk = made.json()["id"]
         for url in ["/api/findings/", f"/api/findings/{pk}/", f"/api/findings/{pk}/report/"]:

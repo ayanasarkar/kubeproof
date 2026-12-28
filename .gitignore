@@ -16,6 +16,14 @@ node_modules/
 dist/
 *.exe
 
-# built scanner
+# built scanner and agent
 /kubeproof-scan
 scanner/kubeproof-scan
+/kubeproof-agent
+agent/kubeproof-agent
+
+# written by kubeproof-agent enroll: it holds the agent's private key
+agent.json
+
+# made by python manage.py make_demo: a pretend cluster key and tokens
+/demo/

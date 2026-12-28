@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 import jwt
 import yaml
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 
 MAX_BYTES = 64 * 1024
@@ -72,6 +73,10 @@ class Parsed:
     names: list = field(default_factory=list)  # cluster and context names
     hints: list = field(default_factory=list)  # (owner name, evidence) read from names in the file
     local: str = ""            # "", "dev_tool:<tool>", "loopback" or "private"
+    # What the credential is bound to (UIDs and names, never secrets), so the owner's
+    # own cluster can later tell whether it still works. See claims_from_token().
+    claims: dict = field(default_factory=dict)
+    client_cert: object = None  # the client certificate, when there is one
 
 
 class _NoAliasLoader(yaml.SafeLoader):
@@ -108,6 +113,35 @@ def _identity_from_claims(claims):
     if not (namespace or name):
         return None
     return {"kind": "service_account", "name": name, "namespace": namespace, "groups": []}
+
+
+def _bound(value):
+    """{"name", "uid"} from a bound-object claim, or None."""
+    if not isinstance(value, dict):
+        return None
+    name, uid = label(value.get("name"))[:253], label(value.get("uid"))[:64]
+    return {"name": name, "uid": uid} if (name or uid) else None
+
+
+def claims_from_token(claims):
+    """Where a service account token is bound. Kubernetes refuses the token once any of
+    these objects is deleted or replaced (a new UID), so the owner's cluster can check it."""
+    found = {}
+    bound = claims.get("kubernetes.io")
+    if isinstance(bound, dict):
+        for kind in ("serviceaccount", "pod", "secret", "node"):
+            if (value := _bound(bound.get(kind))) is not None:
+                found[kind] = value
+        if isinstance(bound.get("warnafter"), (int, float)):
+            found["warn_after"] = int(bound["warnafter"])
+    legacy_secret = label(claims.get("kubernetes.io/serviceaccount/secret.name"))[:253]
+    legacy_uid = label(claims.get("kubernetes.io/serviceaccount/service-account.uid"))[:64]
+    if legacy_secret:
+        found["legacy_secret"] = legacy_secret
+    if legacy_uid and "serviceaccount" not in found:
+        name = label(claims.get("kubernetes.io/serviceaccount/service-account.name"))[:253]
+        found["serviceaccount"] = {"name": name, "uid": legacy_uid}
+    return found
 
 
 def _identity_from_cert(cert):
@@ -156,10 +190,12 @@ def is_kubernetes_token(claims):
             or subject.startswith("system:serviceaccount:"))
 
 
-def _read_token(token):
+def _read_token(token, parsed=None):
     claims = _claims(token)
     if not is_kubernetes_token(claims):
         raise ParseError("This token is not a Kubernetes service account token.")
+    if parsed is not None:
+        parsed.claims.update(claims_from_token(claims))
     return (label(claims.get("iss"))[:500] or None), _expiry(claims), _identity_from_claims(claims)
 
 
@@ -192,12 +228,16 @@ def _use_token(token, parsed):
         claims = _claims(token)
         if is_kubernetes_token(claims):
             parsed.secret, parsed.token = "jwt", token
-            parsed.issuer, parsed.expires_at, parsed.identity = _read_token(token)
+            parsed.issuer, parsed.expires_at, parsed.identity = _read_token(token, parsed)
         else:  # a login provider's token kept in the token field
             parsed.secret, parsed.expires_at = "oidc_id_token", _expiry(claims)
             parsed.issuer = label(claims.get("iss"))[:500] or None
         return
-    parsed.secret = "bootstrap_token" if BOOTSTRAP_TOKEN.fullmatch(token) else "static_token"
+    if BOOTSTRAP_TOKEN.fullmatch(token):
+        parsed.secret = "bootstrap_token"
+        parsed.claims["bootstrap_token_id"] = token.split(".", 1)[0]  # the public half
+    else:
+        parsed.secret = "static_token"
 
 
 def _clean_url(url):
@@ -241,6 +281,8 @@ def _read_user(user, parsed):
         _use_token(user["token"].strip(), parsed)
     elif user.get("client-certificate-data"):
         cert = x509.load_pem_x509_certificate(_b64(user["client-certificate-data"]))
+        parsed.client_cert = cert
+        parsed.claims["cert_serial"] = format(cert.serial_number, "x")[:64]
         parsed.expires_at = cert.not_valid_after_utc
         parsed.identity = _identity_from_cert(cert)
         key = user.get("client-key-data")
@@ -356,6 +398,16 @@ def _read_kubeconfig(text, parsed):
         raise ParseError("The kubeconfig could not be read.") from None
 
 
+def _issued_by(cert, ca):
+    """True when the CA's key signed this certificate. Proves the file holds a real certificate
+    from that CA, which a copied CA certificate alone cannot."""
+    try:
+        cert.verify_directly_issued_by(ca)
+        return True
+    except Exception:
+        return False
+
+
 def parse(credential):
     text = credential.strip()
     if not text:
@@ -367,7 +419,7 @@ def parse(credential):
         _read_eks_token(text, parsed)
     elif JWT_SHAPE.fullmatch(text):
         parsed = Parsed("sa_token", token=text, secret="jwt", secret_value=text)
-        parsed.issuer, parsed.expires_at, parsed.identity = _read_token(text)
+        parsed.issuer, parsed.expires_at, parsed.identity = _read_token(text, parsed)
     else:
         parsed = Parsed("kubeconfig")
         _read_kubeconfig(text, parsed)
@@ -376,6 +428,11 @@ def parse(credential):
     elif parsed.type == "kubeconfig":
         _cluster_from_names(parsed)
     parsed.local = _locality(parsed)
+    if parsed.ca_pem:
+        ca = x509.load_pem_x509_certificate(parsed.ca_pem)
+        parsed.claims["ca_fingerprint"] = hashlib.sha256(ca.public_bytes(serialization.Encoding.DER)).hexdigest()
+        if parsed.client_cert is not None:
+            parsed.claims["cert_signed_by_ca"] = _issued_by(parsed.client_cert, ca)
     # One record per secret: the same token in two files is one finding.
     parsed.fingerprint = sha256(parsed.secret_value or text)
     return parsed

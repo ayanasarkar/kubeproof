@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type Challenge, type Registration } from "../api";
+import { api, type Challenge, type Enrollment, type Registration } from "../api";
 import { Button, Card, EmptyState, ErrorState, Loader } from "../components/ui";
 import { useLoad } from "../components/useLoad";
 
@@ -122,43 +122,123 @@ function RegisterForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-export default function Registry() {
-  const [version, setVersion] = useState(0);
-  const { data, error, retry } = useLoad(api.registrations, `registry-${version}`);
-  const [removeError, setRemoveError] = useState("");
+const seen = (value: string | null) => (value ? new Date(value).toLocaleString() : "never");
 
-  async function remove(id: number) {
-    setRemoveError("");
+function install(e: Enrollment) {
+  return `# 1. On your laptop: enroll (writes agent.json, which holds the agent's private key)
+kubeproof-agent enroll -server ${e.server} -code ${e.code}
+
+# 2. In the cluster: the agent, read-only by default
+kubectl apply -f https://raw.githubusercontent.com/ayanasarkar/kubeproof/main/deploy/agent/kubeproof-agent.yaml
+kubectl -n kubeproof create secret generic kubeproof-agent --from-file=agent.json=agent.json
+
+# Optional (see deploy/agent/README.md): check legacy and bootstrap tokens, and kill when you allow it
+kubectl apply -f https://raw.githubusercontent.com/ayanasarkar/kubeproof/main/deploy/agent/secrets-addon.yaml
+kubectl apply -f https://raw.githubusercontent.com/ayanasarkar/kubeproof/main/deploy/agent/kill-addon.yaml`;
+}
+
+function ClusterCard({ r, onChange }: { r: Registration; onChange: () => void }) {
+  const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
     try {
-      await api.unregister(id);
-      setVersion((v) => v + 1);
+      await work();
+      onChange();
     } catch (e) {
-      setRemoveError((e as Error).message);
+      setError((e as Error).message);
     }
+    setBusy(false);
   }
 
+  const killing = r.kill_policy === "kill_safe";
   return (
-    <div className="space-y-4">
-      <h1 className="font-pixel text-2xl">Register</h1>
-      <RegisterForm onDone={() => setVersion((v) => v + 1)} />
-      <h2 className="pt-2 font-semibold">Your clusters</h2>
-      {error ? <ErrorState message={error} onRetry={retry} /> : !data ? <Loader label="Loading your clusters" /> :
-        data.length === 0 ? <EmptyState title="No clusters registered yet" /> : (
-          <ul className="space-y-3">
-            {data.map((r) => (
-              <li key={r.id}>
-                <Card className="flex flex-wrap items-center gap-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-semibold">{r.owner_name} <span className="text-sm font-normal text-muted">{r.contact}</span></p>
-                    <p className="break-all font-mono text-xs text-muted">{r.issuer ?? `CA ${r.ca_fingerprint}`}</p>
-                  </div>
-                  <Button variant="secondary" onClick={() => remove(r.id)}>Remove</Button>
-                </Card>
+    <Card>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">{r.owner_name} <span className="text-sm font-normal text-muted">{r.contact}</span></p>
+          <p className="break-all font-mono text-xs text-muted">{r.issuer ?? `CA ${r.ca_fingerprint}`}</p>
+        </div>
+        <Button variant="secondary" onClick={() => act(() => api.unregister(r.id))} disabled={busy}>Remove</Button>
+      </div>
+
+      <div className="mt-5 border-t-2 border-line pt-4">
+        <h3 className="font-pixel text-sm">Agents in this cluster</h3>
+        {r.agents.length === 0 ? (
+          <p className="mt-1 text-sm text-muted">
+            None yet. An agent checks leaks of this cluster from inside it, so KubeProof can tell you whether they still work,
+            and what they may do, without anyone using them.
+          </p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {r.agents.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-3 text-sm">
+                <span className="font-semibold">{a.name}</span>
+                <span className="font-mono text-xs text-muted">{a.key_id.slice(0, 12)}</span>
+                <span className="text-muted">last seen {seen(a.last_seen_at)}</span>
+                <span className="text-muted">{a.can_kill ? "may kill" : "check only"}</span>
+                <button type="button" className="underline" disabled={busy}
+                  onClick={() => act(() => api.removeAgent(r.id, a.id))}>Remove</button>
               </li>
             ))}
           </ul>
         )}
-      {removeError && <p role="alert" className="text-sm text-bad">{removeError}</p>}
+        {!enrollment ? (
+          <div className="mt-3">
+            <Button variant="secondary" disabled={busy}
+              onClick={() => act(async () => setEnrollment(await api.enrollAgent(r.id)))}>Connect an agent</Button>
+          </div>
+        ) : (
+          <div className="mt-3">
+            <p className="text-sm">One-time code, valid for an hour: <span className="font-mono">{enrollment.code}</span></p>
+            <pre className={code}>{install(enrollment)}</pre>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-5 border-t-2 border-line pt-4">
+        <h3 className="font-pixel text-sm">When a leak of this cluster turns up</h3>
+        <fieldset className="mt-2 space-y-2 text-sm">
+          <label className="flex items-start gap-2">
+            <input type="radio" name={`policy-${r.id}`} checked={!killing} disabled={busy}
+              onChange={() => act(() => api.setKillPolicy(r.id, "report"))} />
+            <span><strong>Check and report.</strong> Agents never change the cluster.</span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="radio" name={`policy-${r.id}`} checked={killing} disabled={busy}
+              onChange={() => act(() => api.setKillPolicy(r.id, "kill_safe"))} />
+            <span>
+              <strong>Kill it when nothing depends on it.</strong> An agent started with -allow-kill deletes the one pod or
+              Secret that keeps the leaked credential working, only if a controller replaces the pod, or no pod uses the
+              Secret. At most 10 kills an hour.
+            </span>
+          </label>
+        </fieldset>
+      </div>
+      {error && <p role="alert" className="mt-3 text-sm text-bad">{error}</p>}
+    </Card>
+  );
+}
+
+export default function Registry() {
+  const [version, setVersion] = useState(0);
+  const { data, error, retry } = useLoad(api.registrations, `registry-${version}`);
+  const refresh = () => setVersion((v) => v + 1);
+
+  return (
+    <div className="space-y-4">
+      <h1 className="font-pixel text-2xl">Clusters</h1>
+      <RegisterForm onDone={refresh} />
+      <h2 className="pt-2 font-semibold">Your clusters</h2>
+      {error ? <ErrorState message={error} onRetry={retry} /> : !data ? <Loader label="Loading your clusters" /> :
+        data.length === 0 ? <EmptyState title="No clusters registered yet" /> : (
+          <ul className="space-y-3">
+            {data.map((r) => <li key={r.id}><ClusterCard r={r} onChange={refresh} /></li>)}
+          </ul>
+        )}
     </div>
   );
 }

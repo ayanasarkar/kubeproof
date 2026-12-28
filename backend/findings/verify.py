@@ -21,6 +21,17 @@ ALGORITHMS = {"RS256", "ES256"}
 CACHE_SECONDS = 600
 
 
+class HttpStatus(ValueError):
+    """A provider page answered with something other than 200."""
+
+    def __init__(self, code):
+        super().__init__(f"unexpected status {code}")
+        self.code = code
+
+
+GONE = (404, 410)  # what a provider's issuer page answers once the cluster is deleted
+
+
 @dataclass
 class SignatureCheck:
     result: str  # verified, failed or not_checked
@@ -42,7 +53,7 @@ class SignatureCheck:
 def _fetch_json(url):
     with requests.get(url, timeout=5, allow_redirects=False, stream=True) as response:
         if response.status_code != 200:
-            raise ValueError("unexpected status")
+            raise HttpStatus(response.status_code)
         body = response.raw.read(MAX_RESPONSE + 1, decode_content=True)
     if len(body) > MAX_RESPONSE:
         raise ValueError("response too large")
@@ -52,8 +63,11 @@ def _fetch_json(url):
 def fetch_jwks(issuer, fresh=False):
     """Return (jwks, jwks_uri), or (None, "") for an issuer we may not contact."""
     if settings.LOCAL_JWKS_FILE and issuer == settings.LOCAL_JWKS_ISSUER:
-        with open(settings.LOCAL_JWKS_FILE) as handle:
-            return json.load(handle), "file:" + settings.LOCAL_JWKS_FILE.rsplit("/", 1)[-1]
+        try:
+            with open(settings.LOCAL_JWKS_FILE) as handle:
+                return json.load(handle), "file:" + settings.LOCAL_JWKS_FILE.rsplit("/", 1)[-1]
+        except FileNotFoundError:
+            raise HttpStatus(404) from None  # a local cluster's key file removed: treated as the issuer gone
     if not cluster_from_issuer(issuer):  # exact GKE / EKS / AKS URL shapes only
         return None, ""
     key = "jwks:" + hashlib.sha256(issuer.encode()).hexdigest()
@@ -128,6 +142,21 @@ def check_signature(token, issuer):
         except Exception:
             continue
     return SignatureCheck("failed", jwks_uri=uri, kid=kid, alg=alg)
+
+
+def current_kids(issuer):
+    """The key IDs the issuer publishes right now, fetched fresh.
+
+    Returns a set, or None for an issuer we may not contact. Raises HttpStatus(404 or 410)
+    when the issuer page is gone, and other exceptions when the provider did not answer.
+    """
+    jwks, _ = fetch_jwks(issuer, fresh=True)
+    if jwks is None:
+        return None
+    keys = jwks.get("keys") if isinstance(jwks, dict) else None
+    if not isinstance(keys, list):
+        raise ValueError("no key list")
+    return {str(k.get("kid")) for k in keys if isinstance(k, dict) and k.get("kid")}
 
 
 def verify_signature(token, issuer):

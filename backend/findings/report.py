@@ -1,4 +1,5 @@
 """A disclosure report a person can send. Built only from stored results."""
+from . import liveness
 
 SIGNATURE = {
     "verified": "Verified with the issuer's public keys",
@@ -11,6 +12,18 @@ CA = {
     "not_checked": "Not checked",
 }
 TYPES = {"sa_token": "Service account token", "kubeconfig": "Kubeconfig", "eks_token": "EKS token"}
+LIVENESS = {
+    "dead": "DEAD: proven to no longer work",
+    "defanged": "DEFANGED: it still logs in, but may do nothing",
+    "live": "LIVE: the cluster's owner confirmed it still works",
+    "live_unrevocable": "LIVE AND CANNOT BE REVOKED: an admin certificate whose CA is still trusted",
+    "possibly_live": "POSSIBLY LIVE: proven real and unexpired, not yet confirmed either way",
+    "unknown": "UNKNOWN: nothing public shows whether it still works",
+    "invalid": "INVALID: it never worked",
+    "no_secret": "NOTHING TO KILL: it holds no usable secret",
+}
+CONFIRM = {"public": "KubeProof confirms this from outside", "agent": "your KubeProof agent confirms this",
+           "time": "it dies on its own", "none": "nobody can confirm this without using it"}
 
 
 def _line(value):
@@ -36,7 +49,31 @@ def _receipt(f):
     ]
 
 
-def build(f):
+def _fingerprint(f):
+    if f.fingerprint_kind == "keyed":
+        return [f"Fingerprint (keyed): {_line(f.fingerprint)}",
+                "  Static tokens and passwords can be short enough to guess back from a plain hash, so this one",
+                "  is keyed with a secret only this KubeProof server has."]
+    return [f"Fingerprint (SHA-256): {_line(f.fingerprint)}"]
+
+
+def _liveness(f, base_url):
+    lines = ["", f"Is it still alive? {LIVENESS.get(f.liveness, f.liveness)}"]
+    lines += [f"  - {_line(r)}" for r in f.liveness_reasons]
+    certificate = getattr(f, "certificate", None)
+    if certificate is not None and not certificate.revoked_at:
+        lines.append(f"  Death certificate: {base_url.rstrip('/')}/certificates/{certificate.public_id}")
+    return lines
+
+
+def _kill_plan(f):
+    lines = ["", "How to kill it:"]
+    for n, s in enumerate(liveness.kill_plan(f), 1):
+        lines.append(f"  {n}. {_line(s['do'])} ({CONFIRM.get(s['confirm'], s['confirm'])})")
+    return lines
+
+
+def build(f, base_url=""):
     cluster = f.cluster
     where = ", ".join(v for v in (cluster["provider"], cluster["name"], cluster["location"]) if v) \
         if cluster else (f.server or "Not identified")
@@ -49,7 +86,7 @@ def build(f):
         *[f"  - {_line(r)}" for r in f.risk_reasons],
         "",
         f"Credential type: {TYPES.get(f.type, 'Credential')}",
-        f"Fingerprint (SHA-256): {_line(f.fingerprint)}",
+        *_fingerprint(f),
         f"Cluster: {_line(where)}",
     ]
     if f.sources:
@@ -66,6 +103,8 @@ def build(f):
         f"Signature: {SIGNATURE[f.signature]}",
         f"CA match: {CA[f.ca_match]}",
         *_receipt(f),
+        *_liveness(f, base_url),
+        *_kill_plan(f),
         "",
         "Likely owner:",
     ]
@@ -82,7 +121,8 @@ def build(f):
         "",
         "What we did not do: we never logged in with this credential.",
         "",
-        "What to do: rotate or delete the credential, remove it from where it was",
-        "published, and check the cluster's audit logs.",
+        "Also check the cluster's audit logs for anything this credential did while it was exposed.",
+        "With the KubeProof agent in your cluster, it can confirm the kill and give you a signed",
+        "death certificate, without anyone using the credential.",
     ]
     return "\n".join(lines)

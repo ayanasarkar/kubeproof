@@ -1,0 +1,95 @@
+# kubeproof-agent, read-only. It checks leaked credentials of this cluster and changes nothing.
+#
+#   kubectl apply -f kubeproof-agent.yaml
+#   kubectl -n kubeproof create secret generic kubeproof-agent --from-file=agent.json=agent.json
+#
+# agent.json comes from `kubeproof-agent enroll` and holds the agent's private key.
+# Optional, separately: secrets-addon.yaml (legacy and bootstrap token checks) and
+# kill-addon.yaml (kills, when you also turn them on in KubeProof). See README.md.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeproof
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubeproof-agent
+  namespace: kubeproof
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeproof-agent-read
+rules:
+  # Does the pod, service account or node a leaked token is bound to still exist, with the same UID?
+  - apiGroups: [""]
+    resources: ["pods", "serviceaccounts", "nodes"]
+    verbs: ["get"]
+  # Before a kill: which pods still use a Secret (only with kill-addon.yaml does anything get deleted)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  # What may a leaked identity do? Asking needs no credential of that identity.
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  # Is any role bound to it at all? (to tell "defanged" from "alive")
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings", "clusterrolebindings"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubeproof-agent-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubeproof-agent-read
+subjects:
+  - kind: ServiceAccount
+    name: kubeproof-agent
+    namespace: kubeproof
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubeproof-agent
+  namespace: kubeproof
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kubeproof-agent}
+  template:
+    metadata:
+      labels: {app: kubeproof-agent}
+    spec:
+      serviceAccountName: kubeproof-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: ghcr.io/ayanasarkar/kubeproof-agent:0.1.0
+          args: ["run", "-config", "/etc/kubeproof/agent.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kubeproof
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: kubeproof-agent
+            defaultMode: 0400

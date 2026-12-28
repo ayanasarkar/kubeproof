@@ -29,3 +29,19 @@ services:
 databases:
   - name: kubeproof-db
     plan: free
+
+# Re-checking public signs of death needs a process that runs on a schedule. Render runs cron jobs
+# on paid plans; uncomment this (it uses the same database), or run `python manage.py recheck`
+# from any scheduler. Without it, "Check now" on a finding still re-checks it at once.
+#
+#  - type: cron
+#    name: kubeproof-recheck
+#    runtime: docker
+#    schedule: "*/10 * * * *"
+#    dockerCommand: python manage.py recheck
+#    envVars:
+#      - key: SECRET_KEY
+#        fromService: {type: web, name: kubeproof, envVarKey: SECRET_KEY}
+#      - key: DATABASE_URL
+#        fromDatabase: {name: kubeproof-db, property: connectionString}
+

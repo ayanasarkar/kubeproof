@@ -32,16 +32,18 @@ def owner_domain(host):
 def score(parsed, signature, ca_result, cert, live):
     owners = {}
 
-    def add(name, confidence, evidence, contact=None):
+    def add(name, confidence, evidence, contact=None, cluster_id=None):
         entry = owners.setdefault(name, {"name": name, "confidence": confidence, "evidence": []})
         if LEVELS[confidence] > LEVELS[entry["confidence"]]:
             entry["confidence"] = confidence
         if contact:
             entry["contact"] = contact
+        if cluster_id is not None:
+            entry["registered_cluster"] = cluster_id
         entry["evidence"].append(evidence)
 
-    for name, contact, confidence, evidence in registry.owners_for(parsed, signature, ca_result, live):
-        add(name, confidence, evidence, contact)
+    for name, contact, confidence, evidence, cluster_id in registry.owners_for(parsed, signature, ca_result, live):
+        add(name, confidence, evidence, contact, cluster_id)
 
     cluster = parsed.cluster
     if cluster and cluster["provider"] == "GKE" and not parsed.cluster_from_names:

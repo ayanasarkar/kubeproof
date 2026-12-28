@@ -1,19 +1,108 @@
 from rest_framework import serializers
 
-from .models import Finding, RegisteredCluster
+from . import liveness, registry
+from .models import Agent, ApiKey, Finding, FindingEvent, RegisteredCluster
+
+FINDING_FIELDS = [
+    "id", "type", "secret_kind", "fingerprint", "fingerprint_kind", "issuer", "server", "cluster",
+    "expires_at", "signature", "ca_match", "status", "owners", "identity", "claims", "risk",
+    "risk_reasons", "limits", "proof", "sources", "resolution", "times_seen", "created_at", "last_seen_at",
+    "liveness", "liveness_source", "liveness_reasons", "liveness_checked_at", "dead_at", "permissions",
+]
+
+
+class EventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FindingEvent
+        fields = ["kind", "liveness_from", "liveness_to", "detail", "ledger_hash", "created_at"]
 
 
 class FindingSerializer(serializers.ModelSerializer):
+    """A finding as its own workspace sees it. Pass context={"workspace": ...} for the finder/owner view."""
+
+    time_to_dead_seconds = serializers.SerializerMethodField()
+    pending = serializers.SerializerMethodField()
+    access = serializers.SerializerMethodField()
+
     class Meta:
         model = Finding
-        fields = "__all__"
+        fields = FINDING_FIELDS + ["time_to_dead_seconds", "pending", "access"]
+
+    def get_time_to_dead_seconds(self, f):
+        return int((f.dead_at - f.created_at).total_seconds()) if f.dead_at else None
+
+    def get_pending(self, f):
+        return liveness.pending_note(f) or None
+
+    def get_access(self, f):
+        workspace = self.context.get("workspace")
+        return "finder" if workspace is None or f.workspace_id == workspace.id else "owner"
+
+
+class FindingDetailSerializer(FindingSerializer):
+    events = EventSerializer(many=True, read_only=True)
+    kill_plan = serializers.SerializerMethodField()
+    certificate = serializers.SerializerMethodField()
+    disclosure_targets = serializers.SerializerMethodField()
+    disclosed_to = serializers.SerializerMethodField()
+    agent_check = serializers.SerializerMethodField()
+
+    class Meta(FindingSerializer.Meta):
+        fields = FindingSerializer.Meta.fields + [
+            "events", "kill_plan", "certificate", "disclosure_targets", "disclosed_to", "agent_check"]
+
+    def get_kill_plan(self, f):
+        return liveness.kill_plan(f)
+
+    def get_agent_check(self, f):
+        check = liveness.agent_check(f)
+        return check["kind"] if check else None
+
+    def get_certificate(self, f):
+        certificate = getattr(f, "certificate", None)
+        if certificate is None:
+            return None
+        return {"public_id": certificate.public_id, "created_at": certificate.created_at,
+                "revoked_at": certificate.revoked_at, "revoked_reason": certificate.revoked_reason}
+
+    def get_disclosure_targets(self, f):
+        """Registered owners of this finding's cluster in other workspaces, that it can be sent to."""
+        workspace = self.context.get("workspace")
+        if workspace is None or f.workspace_id != workspace.id:
+            return []
+        sent = set(f.disclosures.values_list("cluster_id", flat=True))
+        return [{"cluster_id": c.id, "owner_name": c.owner_name, "proven": registry.proven_match(c, f),
+                 "sent": c.id in sent}
+                for c in registry.clusters_for(f) if c.workspace_id != workspace.id]
+
+    def get_disclosed_to(self, f):
+        return [{"owner_name": d.cluster.owner_name, "at": d.created_at}
+                for d in f.disclosures.select_related("cluster")]
 
 
 class ResolutionSerializer(serializers.Serializer):
     resolution = serializers.ChoiceField(choices=Finding.Resolution.choices)
 
 
+class AgentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Agent
+        fields = ["id", "name", "key_id", "version", "can_kill", "created_at", "last_seen_at", "revoked_at"]
+
+
 class RegisteredClusterSerializer(serializers.ModelSerializer):
+    agents = serializers.SerializerMethodField()
+
     class Meta:
         model = RegisteredCluster
-        fields = ["id", "owner_name", "contact", "method", "issuer", "ca_fingerprint", "created_at"]
+        fields = ["id", "owner_name", "contact", "method", "issuer", "ca_fingerprint", "kill_policy",
+                  "created_at", "agents"]
+
+    def get_agents(self, cluster):
+        return AgentSerializer(cluster.agents.filter(revoked_at__isnull=True), many=True).data
+
+
+class ApiKeySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApiKey
+        fields = ["id", "name", "prefix", "created_by", "created_at", "last_used_at", "revoked_at"]

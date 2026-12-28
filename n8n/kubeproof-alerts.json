@@ -13,7 +13,10 @@
       "name": "KubeProof alert",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [0, 300],
+      "position": [
+        0,
+        300
+      ],
       "webhookId": "7c1d9e2a-3b4f-4a5c-8d6e-000000000001"
     },
     {
@@ -40,7 +43,10 @@
       "name": "Settings",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
@@ -70,17 +76,23 @@
       "name": "Secret matches?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [440, 300]
+      "position": [
+        440,
+        300
+      ]
     },
     {
       "parameters": {
-        "jsCode": "// Turns KubeProof's alert into a short Discord message.\nconst f = $('KubeProof alert').first().json.body;\nconst settings = $('Settings').first().json;\nconst c = f.cluster;\nconst where = c ? [c.provider, c.name, c.location ? '(' + c.location + ')' : ''].filter(Boolean).join(' ') : 'not identified';\nconst owner = (f.owners || [])[0];\nconst lines = [\n  `KubeProof alert: ${String(f.risk).toUpperCase()} finding #${f.id}`,\n  `Cluster: ${where}`,\n  `Why: ${(f.risk_reasons || [])[0] || '-'}`,\n  `Likely owner: ${owner ? `${owner.name} (${owner.confidence})` + (owner.contact ? `, contact ${owner.contact}` : '') : 'unknown'}`,\n  `Found at: ${(f.sources || [])[0] || 'not given'}`,\n];\nif (f.url) lines.push(`Open: ${f.url}`);\nreturn [{ json: { content: lines.join('\\n'), discordWebhookUrl: settings.discordWebhookUrl } }];"
+        "jsCode": "// Turns KubeProof's event into a short Discord message.\nconst f = $('KubeProof alert').first().json.body;\nconst settings = $('Settings').first().json;\nconst c = f.cluster;\nconst where = c ? [c.provider, c.name, c.location ? '(' + c.location + ')' : ''].filter(Boolean).join(' ') : 'not identified';\nconst owner = (f.owners || [])[0];\nconst lived = (s) => s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : Math.round(s / 3600) + ' hours';\nconst heads = {\n  'finding.urgent': `KubeProof alert: ${String(f.risk).toUpperCase()} finding #${f.id}`,\n  'finding.dead': `Dead: leaked credential #${f.id} no longer works` + (f.time_to_dead_seconds != null ? ` (it lived ${lived(f.time_to_dead_seconds)} after it was found)` : ''),\n  'finding.live': `Still alive: the owner's cluster confirms leaked credential #${f.id} works`,\n  'finding.live_unrevocable': `Live and cannot be revoked: admin certificate #${f.id}`,\n};\nconst why = f.event === 'finding.urgent' ? (f.risk_reasons || [])[0] : (f.liveness_reasons || [])[0];\nconst lines = [\n  heads[f.event] || `KubeProof: ${f.event} #${f.id}`,\n  `Cluster: ${where}`,\n  `Why: ${why || '-'}`,\n  `Likely owner: ${owner ? `${owner.name} (${owner.confidence})` + (owner.contact ? `, contact ${owner.contact}` : '') : 'unknown'}`,\n  `Found at: ${(f.sources || [])[0] || 'not given'}`,\n];\nif (f.url) lines.push(`Open: ${f.url}`);\nreturn [{ json: { content: lines.join('\\n'), discordWebhookUrl: settings.discordWebhookUrl } }];"
       },
       "id": "5b6f2c1e-1a10-4c3e-9d01-000000000004",
       "name": "Write the message",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [660, 200]
+      "position": [
+        660,
+        200
+      ]
     },
     {
       "parameters": {
@@ -95,7 +107,10 @@
       "name": "Send to Discord",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [880, 200]
+      "position": [
+        880,
+        200
+      ]
     },
     {
       "parameters": {
@@ -107,7 +122,10 @@
       "name": "Reply OK",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [1100, 200]
+      "position": [
+        1100,
+        200
+      ]
     },
     {
       "parameters": {
@@ -121,30 +139,79 @@
       "name": "Reply 401",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [660, 420]
+      "position": [
+        660,
+        420
+      ]
     }
   ],
   "connections": {
     "KubeProof alert": {
-      "main": [[{ "node": "Settings", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Settings": {
-      "main": [[{ "node": "Secret matches?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Secret matches?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Secret matches?": {
       "main": [
-        [{ "node": "Write the message", "type": "main", "index": 0 }],
-        [{ "node": "Reply 401", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Write the message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Write the message": {
-      "main": [[{ "node": "Send to Discord", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Send to Discord": {
-      "main": [[{ "node": "Reply OK", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Reply OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
-  "settings": { "executionOrder": "v1" },
+  "settings": {
+    "executionOrder": "v1"
+  },
   "active": false,
   "pinData": {}
 }

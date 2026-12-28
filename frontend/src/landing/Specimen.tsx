@@ -18,7 +18,7 @@ const SAMPLES: Record<"token" | "kubeconfig", { name: string; parts: Part[]; fac
       ["Cluster", "GKE, asia-south1"],
       ["Likely owner", "Project demo-shop-test (medium)"],
       ["Signature", "Verified"],
-      ["Revocation", "Not checked"],
+      ["Alive?", "Possibly: ask the owner's agent"],
     ],
   },
   kubeconfig: {
@@ -32,7 +32,7 @@ const SAMPLES: Record<"token" | "kubeconfig", { name: string; parts: Part[]; fac
       ["Server", "api.example.com:6443"],
       ["Likely owner", "example.com (high)"],
       ["Certificate", "Matched"],
-      ["Revocation", "Not checked"],
+      ["Alive?", "Yes, and it can't be revoked"],
     ],
   },
 };

@@ -25,4 +25,5 @@ COPY --from=site /site/dist ./site
 RUN useradd --create-home kubeproof && chown -R kubeproof /app
 USER kubeproof
 EXPOSE 8000
-CMD ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 2 --access-logfile -"]
+# createcachetable: rate limits and agent replay protection are shared by every worker through the database
+CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py createcachetable && exec gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000} --workers 2 --access-logfile -"]
