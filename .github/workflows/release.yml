@@ -1,0 +1,96 @@
+name: release
+# Push a tag like v0.2.0 to publish:
+#   - kubeproof-scan and kubeproof-agent for Linux, macOS and Windows, with SHA-256 checksums
+#   - ghcr.io/<owner>/kubeproof-agent:<version>, with an SBOM and build provenance, signed with cosign
+#     (keyless: the signature proves it was built by this workflow from this repository)
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*}; arch=${target#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
+            for tool in scanner agent; do
+              name=$([ "$tool" = scanner ] && echo kubeproof-scan || echo kubeproof-agent)
+              (cd "$tool" && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" \
+                -o "../dist/${name}_${VERSION}_${os}_${arch}${ext}" .)
+            done
+          done
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          gh release create "$VERSION" dist/* --title "KubeProof $VERSION" --generate-notes --verify-tag
+
+  agent-image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+      id-token: write   # keyless cosign signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: names
+        env:
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          echo "image=ghcr.io/${OWNER,,}/kubeproof-agent" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: agent
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.names.outputs.image }}:${{ steps.names.outputs.version }}
+          sbom: true
+          provenance: mode=max
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+      - name: How to verify it
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}:${{ steps.names.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "### Verify the agent image before installing it"
+            echo '```'
+            echo "cosign verify $IMAGE \\"
+            echo "  --certificate-identity-regexp 'https://github.com/$REPO/.github/workflows/release.yml@refs/tags/.*' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

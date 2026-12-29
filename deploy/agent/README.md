@@ -49,7 +49,9 @@ A kill needs **all three**:
 
 1. `kubectl apply -f kill-addon.yaml` (delete pods and Secrets),
 2. the agent enrolled with `-allow-kill` and started with `-allow-kill`,
-3. **Kill it when nothing depends on it** chosen for the cluster on KubeProof's Clusters page.
+3. **Kill it when nothing depends on it**, or **Ask me before each kill**, chosen for the cluster on
+   KubeProof's Clusters page. With the second, the agent kills only what a person approved on the
+   finding, within the hour.
 
 Even then, the agent deletes only the pod or Secret the leaked credential depends on, pinned by UID
 or by the token's salted hash, only if a controller will start the pod again or no pod uses the
@@ -74,6 +76,23 @@ The agent also shows as "last seen" on the Clusters page.
 
 Press **Remove** next to the agent on the Clusters page (its key stops working at once), then
 `kubectl delete -f kubeproof-agent.yaml -f secrets-addon.yaml -f kill-addon.yaml`.
+
+## After a kill
+
+The agent reports the credential dead right after it deletes what the credential depended on, but
+KubeProof calls it dead only after the agent sees the same again at least 15 seconds later: the API
+server keeps accepting the token for about 10 seconds, from its login cache. The running agent does
+this second check by itself on its next poll.
+
+## Checking the image
+
+Release images are signed in GitHub Actions with cosign, keyless. Before installing:
+
+```bash
+cosign verify ghcr.io/ayanasarkar/kubeproof-agent:0.2.0 \
+  --certificate-identity-regexp 'https://github.com/ayanasarkar/kubeproof/.github/workflows/release.yml@refs/tags/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## Building the image
 

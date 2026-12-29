@@ -8,6 +8,7 @@ urlpatterns = [
     path("findings/<int:pk>/", views.finding_detail),
     path("findings/<int:pk>/report/", views.finding_report),
     path("findings/<int:pk>/recheck/", views.finding_recheck),
+    path("findings/<int:pk>/approve-kill/", views.finding_approve_kill),
     path("findings/<int:pk>/disclose/", views.finding_disclose),
     path("metrics/", views.metrics),
     path("ledger/verify/", views.ledger_verify),

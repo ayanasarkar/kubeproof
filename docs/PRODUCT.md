@@ -45,7 +45,8 @@ after six months (see [PROBLEM.md](PROBLEM.md)).
 
 **Now (this repository):** scanner, offline verification, registry with proof of ownership,
 workspaces and scanner keys, the agent (checks, safe kills, signed observations), public re-checks,
-death certificates, ledger, alerts.
+death certificates, ledger, alerts; a GitHub Action with SARIF for the Security tab; "ask me before each
+kill"; an end-to-end test against a real Kubernetes API server on three versions; signed releases.
 
 **Next 4 weeks: evidence**
 
@@ -53,14 +54,15 @@ death certificates, ledger, alerts.
    a month (only offline checks, no logins), and publish how many are real and how many still look
    alive over time. This is the number a YC application needs.
 2. Five design partners: platform teams that install the read-only agent on a staging cluster.
-3. A real-cluster evaluation: kind, GKE and EKS rows in EVALUATION.md, with the agent in the cluster.
+3. Beyond the real API server test: a full kind cluster in CI, and GKE and EKS rows, with the agent
+   running inside the cluster.
 
 **Next 3 months: product**
 
 - GitHub App: scan pushes and pull requests, comment, and open the kill flow.
 - Slack alerts and a Helm chart for the agent.
-- Kill policies per namespace, and a one-click "approve this kill" for teams that want a human in the loop.
-- Signed agent images (cosign) and an SBOM; server key in a KMS with rotation.
+- Kill policies per namespace, and approvals from Slack.
+- Server key in a KMS with rotation.
 - Ledger heads published to a public transparency log.
 
 **Later:** an issuer API for scanner vendors, support for Vault and OIDC issuers, and working with

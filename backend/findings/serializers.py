@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from . import liveness, registry
@@ -46,13 +47,29 @@ class FindingDetailSerializer(FindingSerializer):
     disclosure_targets = serializers.SerializerMethodField()
     disclosed_to = serializers.SerializerMethodField()
     agent_check = serializers.SerializerMethodField()
+    kill_approval = serializers.SerializerMethodField()
 
     class Meta(FindingSerializer.Meta):
         fields = FindingSerializer.Meta.fields + [
-            "events", "kill_plan", "certificate", "disclosure_targets", "disclosed_to", "agent_check"]
+            "events", "kill_plan", "certificate", "disclosure_targets", "disclosed_to", "agent_check", "kill_approval"]
 
     def get_kill_plan(self, f):
         return liveness.kill_plan(f)
+
+    def get_kill_approval(self, f):
+        """For the cluster's owner when their policy asks before each kill: can they approve it now?"""
+        from .agentapi import APPROVAL_SECONDS, in_scope
+        workspace = self.context.get("workspace")
+        check = liveness.agent_check(f)
+        if workspace is None or check is None or check["kind"] not in ("bound_pod", "bound_secret", "legacy_secret", "bootstrap"):
+            return None
+        asks = [c for c in RegisteredCluster.objects.filter(workspace=workspace, kill_policy=RegisteredCluster.KillPolicy.APPROVE)
+                if in_scope(c).filter(pk=f.pk).exists()]
+        if not asks:
+            return None
+        fresh = f.kill_approved_at is not None and (timezone.now() - f.kill_approved_at).total_seconds() < APPROVAL_SECONDS
+        return {"can_approve": f.liveness in liveness.OPEN, "approved_at": f.kill_approved_at if fresh else None,
+                "approved_by": f.kill_approved_by if fresh else ""}
 
     def get_agent_check(self, f):
         check = liveness.agent_check(f)

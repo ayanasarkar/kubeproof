@@ -98,6 +98,8 @@ class Finding(models.Model):
     dead_at = models.DateTimeField(null=True, blank=True)
     permissions = models.JSONField(null=True, blank=True)  # what it can do, from the owner's own cluster
     agent_requested_at = models.DateTimeField(null=True, blank=True)
+    kill_approved_at = models.DateTimeField(null=True, blank=True)  # a person allowed the agent to kill it
+    kill_approved_by = models.CharField(max_length=255, default="", blank=True)
     # For the owner's agent to recognise a stored legacy or bootstrap token: SHA-256 of salt + secret.
     match_salt = models.CharField(max_length=32, default="", blank=True)
     match_hash = models.CharField(max_length=64, default="", blank=True)
@@ -168,6 +170,7 @@ class RegisteredCluster(models.Model):
     class KillPolicy(models.TextChoices):
         REPORT = "report"        # agents check and report, and never change the cluster
         KILL_SAFE = "kill_safe"  # agents may kill a leaked credential when nothing depends on it
+        APPROVE = "approve"      # like kill_safe, but only a kill a person approved, within the hour
 
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="clusters")
     account = models.CharField(max_length=255, default="", blank=True, db_index=True)

@@ -347,3 +347,77 @@ func FuzzScanText(f *testing.F) {
 		}
 	})
 }
+
+func TestSARIFForGitHubCodeScanning(t *testing.T) {
+	dir := t.TempDir()
+	key := "a2V5LXNob3VsZC1uZXZlci1iZS1wcmludGVk"
+	write(t, dir, "deploy/kube.yaml", []byte(kubeconfig("    client-certificate-data: Y2VydA==\n    client-key-data: "+key)))
+	write(t, dir, "ci/secret.yaml", []byte("data:\n  token: "+b64([]byte(legacyToken))+"\n"))
+	sarifFile := filepath.Join(t.TempDir(), "out.sarif")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-sarif", sarifFile, dir}, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	raw, err := os.ReadFile(sarifFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range append(strings.Split(legacyToken, "."), key, b64([]byte(legacyToken))[:40]) {
+		if strings.Contains(string(raw), secret) {
+			t.Fatal("the SARIF file contains a secret")
+		}
+	}
+	var log sarifLog
+	if err := json.Unmarshal(raw, &log); err != nil {
+		t.Fatal(err)
+	}
+	if log.Version != "2.1.0" || len(log.Runs) != 1 || len(log.Runs[0].Results) != 2 {
+		t.Fatalf("unexpected SARIF: %s", raw)
+	}
+	rules := map[string]bool{}
+	for _, r := range log.Runs[0].Tool.Driver.Rules {
+		rules[r.ID] = true
+	}
+	uris := map[string]bool{}
+	for _, r := range log.Runs[0].Results {
+		if !rules[r.RuleID] {
+			t.Fatalf("result uses undeclared rule %s", r.RuleID)
+		}
+		loc := r.Locations[0].PhysicalLocation
+		if loc.Region.StartLine < 1 || loc.ArtifactLocation.URIBaseID != "%SRCROOT%" {
+			t.Fatalf("bad location: %+v", loc)
+		}
+		uris[loc.ArtifactLocation.URI] = true
+		if len(r.PartialFingerprints["kubeproofFingerprint/v1"]) != 16 {
+			t.Fatal("expected a 16-character fingerprint prefix")
+		}
+	}
+	if !uris["deploy/kube.yaml"] || !uris["ci/secret.yaml"] {
+		t.Fatalf("paths should be relative to the scanned folder with /: %v", uris)
+	}
+
+	// A clean folder still writes a valid, empty report, so the upload step never fails.
+	clean := t.TempDir()
+	write(t, clean, "README.md", []byte("nothing here"))
+	if code := run([]string{"-sarif", sarifFile, clean}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d on a clean folder", code)
+	}
+	raw, _ = os.ReadFile(sarifFile)
+	if err := json.Unmarshal(raw, &log); err != nil || len(log.Runs[0].Results) != 0 {
+		t.Fatalf("expected an empty result list: %s", raw)
+	}
+}
+
+func TestSARIFPathsAreRelativeToWhereTheScanRan(t *testing.T) {
+	for _, c := range []struct{ root, file, want string }{
+		{".", "ci/a.env", "ci/a.env"},
+		{"services/api", "a.env", "services/api/a.env"},
+		{"./services/api/", "k/b.yaml", "services/api/k/b.yaml"},
+		{"/abs/folder", "a.env", "a.env"},
+		{"../elsewhere", "a.env", "a.env"},
+	} {
+		if got := sarifURI(c.root, c.file); got != c.want {
+			t.Errorf("sarifURI(%q, %q) = %q, want %q", c.root, c.file, got, c.want)
+		}
+	}
+}

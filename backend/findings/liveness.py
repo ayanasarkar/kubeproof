@@ -160,8 +160,29 @@ def recheck_public(finding, at=None):
     return None
 
 
+TOKEN_CACHE_SECONDS = 10  # kube-apiserver keeps a successful token login this long
+
+
+def owner_pending(finding):
+    """The owner's agent saw it dead once, but that is not confirmed yet: {first_seen, ...} or None."""
+    if finding.liveness == DEAD:
+        return None
+    pending = (finding.liveness_evidence or {}).get("owner_dead") if isinstance(finding.liveness_evidence, dict) else None
+    return pending if isinstance(pending, dict) and pending.get("first_seen") else None
+
+
+def owner_confirmed(pending, at):
+    first = datetime.fromisoformat(pending["first_seen"])
+    return (at - first).total_seconds() >= settings.OWNER_DEAD_CONFIRM_SECONDS
+
+
 def pending_note(finding):
     """A sentence about a sign of death that has not been confirmed yet, or ''."""
+    if owner_pending(finding):
+        return (f"The owner's cluster no longer has what this credential needs. Kubernetes can keep accepting a "
+                f"token for up to {TOKEN_CACHE_SECONDS} seconds after that (it caches logins), so KubeProof calls it "
+                f"dead only when the agent sees the same again at least {settings.OWNER_DEAD_CONFIRM_SECONDS} "
+                f"seconds later.")
     signals = (finding.liveness_evidence or {}).get("signals", {}) if finding.liveness != DEAD else {}
     for name, signal in signals.items():
         wait = max(settings.DEAD_CONFIRM_SECONDS // 60, 1)
@@ -235,15 +256,15 @@ def kill_plan(finding):
     if kind == "bound_pod":
         pod = (check.get("pod") or {}).get("name") or "<pod>"
         step(f"Delete the pod {ns}/{pod}. If a Deployment or StatefulSet runs it, a new pod starts with a new "
-             "token, and the leaked one stops working at once.", "agent")
+             "token, and the leaked one stops working within about 10 seconds (Kubernetes caches logins that long).", "agent")
     elif kind == "bound_secret":
         name = (check.get("secret") or {}).get("name") or "<secret>"
-        step(f"Delete the Secret {ns}/{name} that the token is bound to. The token stops working at once.", "agent")
+        step(f"Delete the Secret {ns}/{name} that the token is bound to. The token stops working within about 10 seconds.", "agent")
     elif kind == "bound_node":
         name = (check.get("node") or {}).get("name") or "<node>"
         step(f"Delete or replace the node {name} that the token is bound to.", "agent")
     elif kind == "legacy_secret":
-        step(f"Delete the Secret {ns}/{check['legacy_secret']}. Kubernetes stops accepting the token at once. "
+        step(f"Delete the Secret {ns}/{check['legacy_secret']}. Kubernetes stops accepting the token within about 10 seconds. "
              "Check first that no pod still mounts it; the agent does this for you.", "agent")
         step("Move whatever used it to short-lived tokens (kubectl create token, or a projected volume).", "none")
     elif kind == "service_account":

@@ -1,5 +1,36 @@
 # What changed
 
+## 29 December: from a working product to one you can hand a customer
+
+**Tested against a real Kubernetes API server.** `e2e/real_cluster.py` runs the whole loop against
+the real kube-apiserver and etcd (1.30, 1.32 and 1.33, in CI): real service accounts, pods, RBAC,
+tokens and deletions, with the agent limited to the rights in `deploy/agent/`. Every verdict is compared
+with what the API server itself does with the leaked token: 24 of 24 agree, 0 live credentials called dead.
+
+**A real bug it found, fixed.** kube-apiserver keeps accepting a token for about 10 seconds after its
+pod or service account is deleted, because it caches successful logins. KubeProof used to call that
+credential dead at once. Now the owner's agent must see it dead twice, at least 15 seconds apart
+(`OWNER_DEAD_CONFIRM_SECONDS`), and the confirming check is asked for as soon as the window passes. The
+certificate carries both signed observations. Kill plans no longer say a token stops working "at once".
+It also showed two misleading messages, both fixed: a delete forbidden by RBAC was reported as "something
+still depends on it", and as "not allowed to read".
+
+**Ask me before each kill.** A third kill policy: the agent kills only a credential a person approved
+on its finding page, within the hour, and only when nothing depends on it. Each approval goes in the ledger.
+
+**Into any repository's CI.** `action.yml` is a GitHub Action, and `kubeproof-scan -sarif FILE` writes
+SARIF 2.1.0, so findings show in GitHub's Security tab, with paths relative to the repository and never
+a secret (CI checks this).
+
+**Shipping.** `release.yml` publishes, on a version tag, signed binaries for Linux, macOS and Windows,
+and the agent image on ghcr.io with an SBOM and provenance, signed with cosign. CodeQL scans all four
+languages; Dependabot keeps dependencies current. Version 0.2.0 everywhere.
+
+**Checks:** 110 backend tests on both SQLite and PostgreSQL 16 (CI now runs both), migration 0004
+checked on PostgreSQL with old data, the agent's tests and 22 decisions, the scanner's tests, the
+real-API test on three Kubernetes versions, the Action run on the repository's own fixtures, and the
+laptop demo run end to end.
+
 ## 28 December, later: from a lookup tool to a kill switch
 
 The problem changed. Before, KubeProof answered "whose cluster is this?". Now it answers the

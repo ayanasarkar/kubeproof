@@ -69,6 +69,8 @@ export type FindingDetail = Finding & {
   disclosure_targets: { cluster_id: number; owner_name: string; proven: boolean; sent: boolean }[];
   disclosed_to: { owner_name: string; at: string }[];
   agent_check: string | null;
+  /** Only for the cluster's owner, when its policy asks before each kill. */
+  kill_approval: { can_approve: boolean; approved_at: string | null; approved_by: string } | null;
 };
 
 export type Resolution = "open" | "reported" | "rotated";
@@ -95,7 +97,7 @@ export type Registration = {
   method: "token" | "certificate";
   issuer: string | null;
   ca_fingerprint: string | null;
-  kill_policy: "report" | "kill_safe";
+  kill_policy: "report" | "approve" | "kill_safe";
   created_at: string;
   agents: Agent[];
 };
@@ -214,6 +216,8 @@ export const api = {
   },
   recheck: async (key: string): Promise<FindingDetail> =>
     USE_MOCK ? mockOne(key) : post(`/findings/${id(key)}/recheck/`, {}),
+  approveKill: async (key: string): Promise<FindingDetail> =>
+    USE_MOCK ? mockOne(key) : post(`/findings/${id(key)}/approve-kill/`, {}),
   disclose: async (key: string, clusterId: number): Promise<FindingDetail> =>
     USE_MOCK ? sampleOnly() : post(`/findings/${id(key)}/disclose/`, { cluster_id: clusterId }),
   report: async (key: string): Promise<{ text: string }> =>

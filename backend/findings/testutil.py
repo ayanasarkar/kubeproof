@@ -106,7 +106,7 @@ class KubeProofTestCase(TestCase):
                              MIDDLEWARE=middleware + ["ssojet.django.middleware.SSOJetMiddleware"])
         else:
             overrides.update(SSOJET=None, MIDDLEWARE=middleware)
-        overrides.update(DEAD_CONFIRM_SECONDS=0, AGENT_RECHECK_SECONDS=300)
+        overrides.update(DEAD_CONFIRM_SECONDS=0, OWNER_DEAD_CONFIRM_SECONDS=0, AGENT_RECHECK_SECONDS=300)
         override = override_settings(**overrides)
         override.enable()
         self.addCleanup(override.disable)

@@ -65,12 +65,21 @@ func viaProxy(raw string) (*kube, error) {
 type kubeError struct {
 	status int
 	path   string
+	method string
 }
 
 func (e *kubeError) Error() string {
 	switch e.status {
 	case http.StatusForbidden:
-		return fmt.Sprintf("the agent is not allowed to read %s (HTTP 403): check its RBAC", e.path)
+		verb := map[string]string{http.MethodDelete: "delete", http.MethodPost: "create"}[e.method]
+		if verb == "" {
+			verb = "read"
+		}
+		hint := "check its RBAC"
+		if verb == "delete" {
+			hint = "kills need deploy/agent/kill-addon.yaml"
+		}
+		return fmt.Sprintf("the agent is not allowed to %s %s (HTTP 403): %s", verb, e.path, hint)
 	case http.StatusUnauthorized:
 		return "the API server did not accept the agent's own token (HTTP 401)"
 	}
@@ -114,7 +123,7 @@ func (k *kube) do(method, path string, in, out any) (int, error) {
 		return res.StatusCode, nil
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return res.StatusCode, &kubeError{res.StatusCode, path}
+		return res.StatusCode, &kubeError{res.StatusCode, path, method}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {

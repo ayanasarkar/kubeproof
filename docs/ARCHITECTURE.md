@@ -70,7 +70,8 @@ The credential itself is never stored. What is stored for matching:
 
 Rules, in `liveness.merge`:
 
-1. A new "dead" wins, but only with evidence: the owner's agent, a public sign seen on two checks at
+1. A new "dead" wins, but only with evidence: the owner's agent seeing it twice, at least
+   `OWNER_DEAD_CONFIRM_SECONDS` (15) apart, a public sign seen on two checks at
    least `DEAD_CONFIRM_SECONDS` apart, or expiry.
 2. An owner's verdict is not overwritten by a weaker public observation.
 3. A provider error, a timeout or a missing permission gives `unknown`, never `dead`.
@@ -102,8 +103,13 @@ medium, low, none). With no RoleBinding or ClusterRoleBinding naming it, and not
 
 ## Kills
 
+Why the owner's agent must see it twice: `e2e/real_cluster.py` showed that kube-apiserver keeps
+accepting a token for about 10 seconds after its pod or service account is deleted (it caches
+successful logins), so one sighting right after a kill is not yet proof.
+
 The agent kills only when all three are true: the RBAC add-on is installed, it runs with
-`-allow-kill` (and enrolled with it), and the cluster's policy in KubeProof is `kill_safe`. Then:
+`-allow-kill` (and enrolled with it), and the cluster's policy in KubeProof is `kill_safe`, or `approve`
+and a person approved this finding within the hour. Then:
 
 1. It kills only four kinds: the pod or Secret a token is bound to, a legacy token's Secret, or a
    bootstrap token. A service account, a node or a certificate is left to the person, with the kill plan.

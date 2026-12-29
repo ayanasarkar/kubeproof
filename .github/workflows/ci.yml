@@ -3,13 +3,31 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:   # the release workflow runs every test first
 
 permissions:
   contents: read
 
 jobs:
   backend:
+    name: backend (${{ matrix.database }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Production runs PostgreSQL; laptops run SQLite. Both must pass.
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: kubeproof
+          POSTGRES_PASSWORD: kubeproof
+          POSTGRES_DB: kubeproof
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgres://kubeproof:kubeproof@localhost:5432/kubeproof' || '' }}
     defaults:
       run:
         working-directory: backend
@@ -21,6 +39,64 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py test findings
+
+  e2e:
+    # The whole loop against the real kube-apiserver and etcd: real tokens, RBAC, access reviews
+    # and deletions, with the agent limited to the rights in deploy/agent. Every verdict is compared
+    # with what the API server itself does with the leaked token.
+    name: real Kubernetes API server (${{ matrix.kubernetes }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kubernetes: ["1.30.0", "1.32.0", "1.33.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt
+      - name: Download kube-apiserver, etcd and kubectl
+        env:
+          VERSION: ${{ matrix.kubernetes }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/k8s"
+          curl -fsSL "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v$VERSION/envtest-v$VERSION-linux-amd64.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP/k8s" --strip-components=2
+      - run: python e2e/real_cluster.py --assets "$RUNNER_TEMP/k8s" --out "$RUNNER_TEMP/RESULTS.md"
+      - if: always()
+        run: test -f "$RUNNER_TEMP/RESULTS.md" && cat "$RUNNER_TEMP/RESULTS.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+  action:
+    # The GitHub Action that other repositories use, run on this repository's own test fixtures.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: scan
+        uses: ./
+        with:
+          path: scanner/testdata
+          sarif: kubeproof.sarif
+          fail-on-findings: "false"
+      - name: It found the fixtures and wrote a valid SARIF report without any secret in it
+        env:
+          FOUND: ${{ steps.scan.outputs.found }}
+        run: |
+          test "$FOUND" = "true"
+          python3 - <<'PY'
+          import json, re
+          text = open("kubeproof.sarif").read()
+          d = json.loads(text)
+          results = d["runs"][0]["results"]
+          assert d["version"] == "2.1.0" and len(results) >= 4, results
+          # Nothing long enough to be a token, a key or base64 of one: only links, paths and short fingerprints.
+          long_runs = re.findall(r"[A-Za-z0-9_\-+=]{40,}", re.sub(r"https?://\S+", "", text))
+          assert not long_runs, long_runs
+          print(len(results), "results, no secrets")
+          PY
 
   scanner:
     runs-on: ubuntu-latest

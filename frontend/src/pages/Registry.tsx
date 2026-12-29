@@ -154,7 +154,7 @@ function ClusterCard({ r, onChange }: { r: Registration; onChange: () => void })
     setBusy(false);
   }
 
-  const killing = r.kill_policy === "kill_safe";
+  const policy = r.kill_policy;
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-3">
@@ -203,12 +203,20 @@ function ClusterCard({ r, onChange }: { r: Registration; onChange: () => void })
         <h3 className="font-pixel text-sm">When a leak of this cluster turns up</h3>
         <fieldset className="mt-2 space-y-2 text-sm">
           <label className="flex items-start gap-2">
-            <input type="radio" name={`policy-${r.id}`} checked={!killing} disabled={busy}
+            <input type="radio" name={`policy-${r.id}`} checked={policy === "report"} disabled={busy}
               onChange={() => act(() => api.setKillPolicy(r.id, "report"))} />
             <span><strong>Check and report.</strong> Agents never change the cluster.</span>
           </label>
           <label className="flex items-start gap-2">
-            <input type="radio" name={`policy-${r.id}`} checked={killing} disabled={busy}
+            <input type="radio" name={`policy-${r.id}`} checked={policy === "approve"} disabled={busy}
+              onChange={() => act(() => api.setKillPolicy(r.id, "approve"))} />
+            <span>
+              <strong>Ask me before each kill.</strong> Each finding gets an "Approve kill" button. The agent kills only what
+              you approved, within the hour, and only when nothing depends on it.
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="radio" name={`policy-${r.id}`} checked={policy === "kill_safe"} disabled={busy}
               onChange={() => act(() => api.setKillPolicy(r.id, "kill_safe"))} />
             <span>
               <strong>Kill it when nothing depends on it.</strong> An agent started with -allow-kill deletes the one pod or

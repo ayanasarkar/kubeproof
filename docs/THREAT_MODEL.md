@@ -39,6 +39,7 @@ cluster. This is what could go wrong and what stops it. STRIDE, per component.
 | Threat | Example | What stops it |
 |---|---|---|
 | A false "dead" | A provider outage makes the JWKS fetch fail | Errors give `unknown`. A public sign must be seen twice, `DEAD_CONFIRM_SECONDS` apart |
+| A false "dead" | The agent deleted the pod, but kube-apiserver still accepts the token from its 10-second login cache | The owner's agent must see it dead twice, `OWNER_DEAD_CONFIRM_SECONDS` (15) apart. Found and checked against a real API server (`e2e/`) |
 | A false "dead" | The cluster rotated its key, but the old one is still trusted during the overlap | The key must be absent on both checks. Owners with an agent get the agent's verdict, which overrides the public one |
 | A false "dead" | An attacker who can edit a cluster's JWKS removes the key to get a certificate, then restores it | Only the owner can edit their JWKS. If the owner's agent later sees it alive, the certificate is withdrawn, and `verify` fails for withdrawn certificates |
 | A forged certificate | Someone makes their own "dead" certificate | DSSE, Ed25519; the public key is at `/keys/`; the agent's own signature is inside |
@@ -76,6 +77,7 @@ This is the most important case for an owner deciding to install the agent.
   the old key still published for old certificates, come next.
 - **Transparency.** The ledger proves a workspace's history was not edited, but KubeProof itself
   could keep two versions. Publishing ledger heads to a public log (e.g. Sigstore Rekor) would fix that.
-- **Agent supply chain.** Images are not yet signed. Next: cosign signatures and an SBOM in CI.
+- **Agent supply chain.** Release images are signed with cosign (keyless, from GitHub Actions) and carry
+  an SBOM and provenance. Next: reproducible builds, and a policy that clusters only run signed images.
 - **Penetration test.** None yet. Every change runs `go vet`, the race detector, the agent's 22 decision
   scenarios and 106 backend tests, but that is not an outside review.

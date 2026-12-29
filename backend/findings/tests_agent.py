@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from django.test import override_settings
 from django.utils import timezone as dj_timezone
 
 from . import agentapi, signing
@@ -165,6 +166,50 @@ class AgentTests(KubeProofTestCase):
                                          signing.ATTESTATION_TYPE)
         self.assertEqual(observed["verdict"], "dead")
 
+    @override_settings(OWNER_DEAD_CONFIRM_SECONDS=15)
+    def test_an_owner_death_counts_only_after_kubernetes_login_cache_expires(self):
+        # kube-apiserver keeps accepting a just-deleted pod's token for 10 seconds (e2e/real_cluster.py).
+        agent = self.enrolled_agent()
+        self.analyze(make_token(sub="system:serviceaccount:prod:api", **{"kubernetes.io": {
+            "namespace": "prod", "pod": {"name": "api-7c9f-x", "uid": "p1"},
+            "serviceaccount": {"name": "api", "uid": "s1"}}}))
+        check = self.checks(agent)[0]
+        first = agent.report(check, "dead", action="killed", reason="The agent deleted the pod prod/api-7c9f-x.")
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertNotEqual(first.json()["liveness"], "dead")
+        self.assertIsNone(first.json()["certificate"])
+        self.assertIn("10 seconds", first.json()["pending"])
+        finding = self.client.get(f"/api/findings/{check['finding_id']}/").json()
+        self.assertIn("killed", [e["kind"] for e in finding["events"]])
+        self.assertIn("login", finding["pending"])
+
+        soon = agent.report(check, "dead", reason="The pod is gone.")   # too soon: still not dead
+        self.assertNotEqual(soon.json()["liveness"], "dead")
+
+        later = dj_timezone.now() + timedelta(seconds=16)
+        with patch("findings.liveness.now", return_value=later), patch("django.utils.timezone.now", return_value=later):
+            self.assertTrue(any(c["finding_id"] == check["finding_id"] for c in self.checks(agent)),
+                            "the confirmation is asked for at once, not after the usual re-check interval")
+            confirmed = agent.report(check, "dead", reason="The pod prod/api-7c9f-x no longer exists.")
+        self.assertEqual(confirmed.json()["liveness"], "dead")
+        certificate = self.client.get(f"/api/certificates/{confirmed.json()['certificate']}/").json()
+        self.assertIn("first_attestation", certificate["statement"]["evidence"])
+        finding = self.client.get(f"/api/findings/{check['finding_id']}/").json()
+        self.assertTrue(any("second check" in r for r in finding["liveness_reasons"]))
+
+    @override_settings(OWNER_DEAD_CONFIRM_SECONDS=15)
+    def test_seen_alive_again_cancels_an_unconfirmed_death(self):
+        agent = self.enrolled_agent()
+        self.analyze(make_token(sub="system:serviceaccount:prod:api", **{"kubernetes.io": {
+            "namespace": "prod", "serviceaccount": {"name": "api", "uid": "s1"}}}))
+        check = self.checks(agent)[0]
+        agent.report(check, "dead")
+        agent.report(check, "alive", reason="The service account prod/api exists with UID s1.")
+        later = dj_timezone.now() + timedelta(seconds=16)
+        with patch("findings.liveness.now", return_value=later), patch("django.utils.timezone.now", return_value=later):
+            again = agent.report(check, "dead")
+        self.assertNotEqual(again.json()["liveness"], "dead", "the clock starts again from the new first sighting")
+
     def test_the_salted_hash_lets_the_owner_recognise_a_stored_token(self):
         token = make_token(sub="system:serviceaccount:ci:deployer", **LEGACY_CLAIMS)
         data = self.analyze(token)
@@ -233,6 +278,42 @@ class AgentTests(KubeProofTestCase):
         kinds = [e["kind"] for e in self.client.get(f"/api/findings/{check['finding_id']}/").json()["events"]]
         self.assertIn("kill_refused", kinds)
         self.assertEqual(kinds[-1], "killed")
+
+    def test_ask_before_each_kill_needs_a_fresh_approval_for_that_credential(self):
+        agent = self.enrolled_agent(can_kill=True)
+        pod_token = make_token(sub="system:serviceaccount:prod:api", **{"kubernetes.io": {
+            "namespace": "prod", "pod": {"name": "api-1", "uid": "u1"}, "serviceaccount": {"name": "api", "uid": "s1"}}})
+        finding_id = self.analyze(pod_token)["id"]
+        other_id = self.analyze(make_token(sub="system:serviceaccount:prod:web", **{"kubernetes.io": {
+            "namespace": "prod", "pod": {"name": "web-1", "uid": "u2"}, "serviceaccount": {"name": "web", "uid": "s2"}}}))["id"]
+        url = f"/api/registry/{self.cluster['id']}/"
+
+        # Before the policy asks, there is nothing to approve.
+        self.assertIsNone(self.client.get(f"/api/findings/{finding_id}/").json()["kill_approval"])
+        self.assertEqual(self.post(f"/api/findings/{finding_id}/approve-kill/").status_code, 403)
+
+        self.assertEqual(self.client.patch(url, {"kill_policy": "approve"}, content_type="application/json").status_code, 200)
+        approval = self.client.get(f"/api/findings/{finding_id}/").json()["kill_approval"]
+        self.assertEqual((approval["can_approve"], approval["approved_at"]), (True, None))
+        self.assertTrue(all(not c["kill_allowed"] for c in self.checks(agent)))
+
+        response = self.post(f"/api/findings/{finding_id}/approve-kill/")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIsNotNone(response.json()["kill_approval"]["approved_at"])
+        self.assertIn("kill_approved", [e["kind"] for e in response.json()["events"]])
+        allowed = {c["finding_id"]: c["kill_allowed"] for c in self.checks(agent)}
+        self.assertEqual(allowed, {finding_id: True, other_id: False}, "only the approved credential")
+
+        later = dj_timezone.now() + timedelta(hours=1, seconds=5)
+        with patch("django.utils.timezone.now", return_value=later):
+            Finding.objects.update(agent_requested_at=later)
+            self.assertFalse(any(c["kill_allowed"] for c in self.checks(agent)), "approvals expire after an hour")
+        self.assertTrue(self.client.get("/api/ledger/verify/").json()["ok"])
+
+    def test_a_policy_other_than_the_three_is_refused(self):
+        response = self.client.patch(f"/api/registry/{self.cluster['id']}/", {"kill_policy": "kill_everything"},
+                                     content_type="application/json")
+        self.assertEqual(response.status_code, 400)
 
     def test_removed_agents_are_locked_out(self):
         agent = self.enrolled_agent()

@@ -51,6 +51,7 @@ SQLite inside the container, which is lost when the container is replaced.
 | `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` | see `n8n/README.md` |
 | `KUBEPROOF_SIGNING_KEY` | signs death certificates. Base64 of 32 random bytes: `python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"`. Without it the key is derived from `SECRET_KEY`, so changing `SECRET_KEY` would change the key and old certificates would no longer verify. Set it, and keep it |
 | `DEAD_CONFIRM_SECONDS` | `300` (default). How far apart two public signs of death must be seen before a credential counts as dead |
+| `OWNER_DEAD_CONFIRM_SECONDS` | `15` (default). How far apart the owner's agent must see a credential dead twice. Keep it above 10: kube-apiserver accepts a just-deleted pod's token that long |
 | `AGENT_POLL_SECONDS`, `AGENT_RECHECK_SECONDS` | `30` and `300` (defaults). How often agents ask for work, and how often one finding is re-checked |
 | `CACHE_BACKEND` | leave unset. In production, rate limits and agent replay protection use a database table, created when the container starts (`createcachetable`), so all workers share them |
 
@@ -59,6 +60,19 @@ SQLite inside the container, which is lost when the container is replaced.
 `python manage.py recheck` re-checks every open finding once; `--loop --interval 600` keeps going.
 Run it on a schedule: Render cron jobs (commented out in `render.yaml`, paid plans), a GitHub Actions
 schedule, or any cron that can reach the database. Without it, "Check now" on a finding still works.
+
+## Releases
+
+Push a version tag to publish signed binaries and the agent image:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` runs every test, then publishes `kubeproof-scan` and `kubeproof-agent` for
+Linux, macOS and Windows with checksums, and `ghcr.io/<owner>/kubeproof-agent:<version>` with an SBOM and
+build provenance, signed with cosign. The first time, make the package public on GitHub (your profile,
+Packages, kubeproof-agent, Package settings), so clusters can pull it.
 
 ## The agent
 

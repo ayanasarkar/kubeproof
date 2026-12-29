@@ -30,6 +30,7 @@ GET   /findings/{id}/            finding with events, kill_plan, certificate, di
 PATCH /findings/{id}/            {"resolution": "open" | "reported" | "rotated"}
 GET   /findings/{id}/report/     {"text": "..."}: a disclosure report to send
 POST  /findings/{id}/recheck/    re-checks public signs now, and asks the owner's agent to check again
+POST  /findings/{id}/approve-kill/  the cluster's owner lets their agent kill this one credential, within the hour
 POST  /findings/{id}/disclose/   {"cluster_id"}: sends it to that cluster's registered owner
 GET   /metrics/                  {"total", "by_liveness", "alive", "killed", "median_time_to_dead_seconds"}
 GET   /ledger/verify/            {"ok", "length", "head", "broken_at"}: recomputes the hash chain
@@ -89,6 +90,7 @@ and the new source is added. The same secret is one finding, even in two files.
 - `disclosure_targets`: registered clusters it may be sent to.
 - `disclosed_to`: who it was sent to.
 - `agent_check`: the check an agent would run, or null.
+- `kill_approval`: for the cluster's owner when its policy is `approve`: `{"can_approve", "approved_at", "approved_by"}`, else null.
 
 An owner's contact is shown only when there is proof the credential came from their cluster: a
 verified signature, a certificate signed by their CA, or a live CA match.
@@ -117,7 +119,7 @@ POST   /registry/challenge/                      {"nonce", "audience": "kubeproo
 GET    /registry/                                your clusters, with their agents and kill_policy
 POST   /registry/                                {"owner_name", "contact", "nonce", "method": "token" | "certificate",
                                                   "proof", "ca_certificate"?}
-PATCH  /registry/{id}/                           {"kill_policy": "report" | "kill_safe"}
+PATCH  /registry/{id}/                           {"kill_policy": "report" | "approve" | "kill_safe"}
 DELETE /registry/{id}/
 POST   /registry/{id}/agents/enrollment/         {"code": "kpe_...", "expires_at", "server", "command"}
 DELETE /registry/{id}/agents/{agent_id}/         removes the agent: its signature stops working at once
@@ -164,7 +166,7 @@ POST /agent/enroll/   {"code", "public_key" (base64), "name", "version", "can_ki
                       -> 201 {"agent_id", "poll_seconds", "cluster", "server_key"}
 GET  /agent/work/     -> {"checks": [...], "poll_seconds", "kill_policy"}
 POST /agent/report/   {"envelope": <DSSE envelope of an attestation>}
-                      -> {"liveness", "certificate": "<public_id>" | null}
+                      -> {"liveness", "pending": "<why it is not dead yet>" | null, "certificate": "<public_id>" | null}
 ```
 
 Every `/agent/work/` and `/agent/report/` request is signed:
@@ -192,6 +194,14 @@ The attestation (payload type `application/vnd.kubeproof.attestation+json`):
  "reason": "what the agent saw, in a sentence",
  "permissions": {"tier", "summary", "checks"}?, "impact": {"pods", "safe", "why"}?}
 ```
+
+An agent's "dead" counts only when a second report, at least `OWNER_DEAD_CONFIRM_SECONDS` (15) after
+the first, says the same: kube-apiserver keeps accepting a just-deleted pod's or service account's token
+for about 10 seconds, from its login cache. Until then the response carries `pending`, and the next
+`/agent/work/` asks for the confirming check as soon as the window has passed.
+
+`kill_allowed` in a check is true only when the agent enrolled with `-allow-kill` and the cluster's policy
+is `kill_safe`, or it is `approve` and a person approved this finding within the hour.
 
 `testdata/dsse-vector.json` is a fixed key, payload and signature that the Go and Python tests both
 check, so the two sides cannot drift apart.

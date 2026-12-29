@@ -37,7 +37,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -200,7 +200,11 @@ func round(a *api, k *checker, out io.Writer) (time.Duration, error) {
 			problems = append(problems, fmt.Sprintf("finding %d: %v", ch.FindingID, err))
 			continue
 		}
-		fmt.Fprintf(out, "finding %d (%s): %s, action %s -> %s\n", ch.FindingID, ch.Kind, r.Verdict, r.Action, answer.Liveness)
+		status := answer.Liveness
+		if r.Verdict == "dead" && answer.Liveness != "dead" && answer.Pending != nil {
+			status += " (dead once; KubeProof confirms with a second check after Kubernetes' login cache expires)"
+		}
+		fmt.Fprintf(out, "finding %d (%s): %s, action %s -> %s\n", ch.FindingID, ch.Kind, r.Verdict, r.Action, status)
 	}
 	wait := time.Duration(max(w.PollSeconds, 5)) * time.Second
 	if len(problems) > 0 {
