@@ -15,7 +15,7 @@ ARG VITE_AUTH=false
 ENV VITE_API_URL=/api VITE_USE_MOCK=false VITE_AUTH=${VITE_AUTH}
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FRONTEND_DIST=/app/site
 WORKDIR /app
 COPY backend/requirements.txt ./
