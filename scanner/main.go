@@ -113,8 +113,9 @@ func run(args []string, out, errOut io.Writer) int {
 	ignoreName := flags.String("ignore-file", ".kubeproofignore", "file in the folder listing paths to skip (empty: none)")
 	key := flags.String("key", os.Getenv("KUBEPROOF_API_KEY"), "workspace API key (kp_...), needed when the backend has sign-in on; or set KUBEPROOF_API_KEY")
 	allowRemote := flags.Bool("allow-remote", false, "allow -api to be a hosted KubeProof (https, with -key)")
+	sarifPath := flags.String("sarif", "", "also write findings as SARIF 2.1.0 to this file, for GitHub code scanning")
 	if flags.Parse(args) != nil || flags.NArg() != 1 || (*asJSON && *doSend) {
-		fmt.Fprintln(errOut, "usage: kubeproof-scan [-send | -json] [-api URL] [-key KEY] [-allow-remote] [-source-prefix TEXT] [-ignore-file NAME] <folder>")
+		fmt.Fprintln(errOut, "usage: kubeproof-scan [-send | -json] [-sarif FILE] [-api URL] [-key KEY] [-allow-remote] [-source-prefix TEXT] [-ignore-file NAME] <folder>")
 		return 2
 	}
 	if *doSend {
@@ -136,6 +137,19 @@ func run(args []string, out, errOut io.Writer) int {
 	code := 0
 	if len(found) > 0 {
 		code = 1
+	}
+	if *sarifPath != "" {
+		file, err := os.OpenFile(*sarifPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err == nil {
+			err = writeSARIF(file, found, flags.Arg(0))
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(errOut, "could not write SARIF:", err)
+			return 2
+		}
 	}
 	if *asJSON {
 		if found == nil {

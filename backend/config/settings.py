@@ -139,6 +139,10 @@ KUBEPROOF_SIGNING_KEY = os.getenv("KUBEPROOF_SIGNING_KEY", "").strip()
 # A public sign of death (a removed key, a deleted issuer, a replaced CA) must be seen on two
 # checks at least this many seconds apart before KubeProof calls a credential dead.
 DEAD_CONFIRM_SECONDS = int(os.getenv("DEAD_CONFIRM_SECONDS", "300"))
+# kube-apiserver caches a successful token login for 10 seconds, so a credential whose pod or
+# service account was just deleted can still work that long. The owner's agent must see it dead
+# twice, this far apart, before KubeProof calls it dead. (Measured: e2e/real_cluster.py.)
+OWNER_DEAD_CONFIRM_SECONDS = int(os.getenv("OWNER_DEAD_CONFIRM_SECONDS", "15"))
 # How often an agent re-checks a finding it has already checked, unless someone asks sooner.
 AGENT_RECHECK_SECONDS = int(os.getenv("AGENT_RECHECK_SECONDS", "300"))
 AGENT_POLL_SECONDS = int(os.getenv("AGENT_POLL_SECONDS", "30"))

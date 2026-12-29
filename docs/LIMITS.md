@@ -31,7 +31,10 @@ its own limits.
 ## Evaluation
 
 - The numbers in EVALUATION.md come from generated credentials and simulated providers and clusters.
-  `scripts/gke-check.ps1` adds rows from a real GKE cluster, and DEMO.md shows the loop on kind.
+- `e2e/RESULTS.md` comes from a real kube-apiserver and etcd (Kubernetes 1.30, 1.32, 1.33), with real
+  tokens, RBAC and deletions, but no kubelet or controller manager: pods never start, deleted pods are
+  not replaced, and legacy token Secrets are not filled in, so legacy tokens are tested only in simulation.
+- `scripts/gke-check.ps1` adds rows from a real GKE cluster, and DEMO.md shows the loop on kind.
   We have not yet run it on a real leak, in a real company, at scale.
 - We have not measured how often Kubernetes credentials leak in public, nor how fast they die today.
   That measurement is the first item in [PRODUCT.md](PRODUCT.md).

@@ -124,9 +124,22 @@ def in_scope(cluster):
     return Finding.objects.filter(mine & source).distinct()
 
 
+APPROVAL_SECONDS = 3600  # an approved kill must happen within the hour, or be approved again
+
+
+def kill_allowed_for(cluster, agent, finding, at=None):
+    """The owner's policy, the agent's -allow-kill, and for "approve", a person's fresh yes for this finding."""
+    if not agent.can_kill:
+        return False
+    if cluster.kill_policy == cluster.KillPolicy.KILL_SAFE:
+        return True
+    if cluster.kill_policy == cluster.KillPolicy.APPROVE and finding.kill_approved_at is not None:
+        return ((at or timezone.now()) - finding.kill_approved_at).total_seconds() < APPROVAL_SECONDS
+    return False
+
+
 def work_for(agent):
     cluster, items = agent.cluster, []
-    kill_allowed = cluster.kill_policy == cluster.KillPolicy.KILL_SAFE and agent.can_kill
     recently = timezone.now() - timedelta(seconds=settings.AGENT_RECHECK_SECONDS)
     for finding in in_scope(cluster).filter(liveness__in=liveness.OPEN).order_by("-created_at")[:200]:
         check = liveness.agent_check(finding)
@@ -134,10 +147,12 @@ def work_for(agent):
             continue
         last = Attestation.objects.filter(agent=agent, finding=finding).order_by("-created_at").first()
         asked = finding.agent_requested_at is not None and (last is None or finding.agent_requested_at > last.created_at)
-        if last is not None and last.created_at > recently and not asked:
+        pending = liveness.owner_pending(finding)
+        confirm = pending is not None and liveness.owner_confirmed(pending, timezone.now())
+        if last is not None and last.created_at > recently and not asked and not confirm:
             continue
         items.append({"check_id": check_id(agent, finding.id, check["kind"]), "finding_id": finding.id,
-                      "fingerprint": finding.fingerprint, "kill_allowed": kill_allowed, **check})
+                      "fingerprint": finding.fingerprint, "kill_allowed": kill_allowed_for(cluster, agent, finding), **check})
         if len(items) >= MAX_CHECKS:
             break
     return items
@@ -261,22 +276,47 @@ def apply(finding, agent, kind, verdict, action, reason, payload, envelope):
     who = f"Checked inside the cluster by the agent {agent.name} (key {agent.key_id[:12]}), which signed what it saw."
     impact = _clean_impact(payload.get("impact"))
     if action == "kill_refused":
-        pods = ", ".join(impact.get("pods", [])) or "something in the cluster"
-        lifecycle.record(finding, "kill_refused", f"The agent did not kill it: {pods} still depends on it. "
-                                                 + impact.get("why", ""), agent=agent.key_id)
+        pods = ", ".join(impact.get("pods", []))
+        detail = (f"The agent did not kill it: {pods} still depends on it. " if pods else "The agent did not kill it. ")
+        lifecycle.record(finding, "kill_refused", detail + impact.get("why", ""), agent=agent.key_id)
     expired = finding.expires_at is not None and finding.expires_at <= liveness.now()
+    evidence_store = finding.liveness_evidence if isinstance(finding.liveness_evidence, dict) else {}
+    pending = liveness.owner_pending(finding)
+    agent_info = {"key_id": agent.key_id, "name": agent.name, "public_key": agent.public_key}
     if verdict == "unknown" or expired:
         lifecycle.record(finding, "agent_checked", f"{reason} {who}", agent=agent.key_id, verdict=verdict)
+    elif verdict == "dead" and finding.liveness != liveness.DEAD and settings.OWNER_DEAD_CONFIRM_SECONDS > 0 and not (
+            pending and liveness.owner_confirmed(pending, liveness.now())):
+        # First sighting (or too soon after it): Kubernetes may still accept the token from its login cache.
+        if pending is None:
+            evidence_store["owner_dead"] = {"first_seen": liveness.now().isoformat(), "agent": agent.key_id,
+                                            "action": action, "attestation": envelope}
+            finding.liveness_evidence = evidence_store
+            finding.save(update_fields=["liveness_evidence"])
+            lifecycle.record(finding, "killed" if action == "killed" else "agent_checked",
+                             f"{reason} {who} {liveness.pending_note(finding)}", agent=agent.key_id, verdict=verdict)
+        else:
+            lifecycle.record(finding, "agent_checked", f"{reason} {who} Too soon to confirm; it will be checked again.",
+                             agent=agent.key_id, verdict=verdict)
     else:
         state = {"dead": liveness.DEAD, "defanged": liveness.DEFANGED}.get(verdict) or (
             liveness.LIVE_UNREVOCABLE if liveness.is_admin(finding.identity) and kind == "client_cert" else liveness.LIVE)
-        evidence = {"kind": "agent", "agent": {"key_id": agent.key_id, "name": agent.name,
-                                               "public_key": agent.public_key}, "attestation": envelope}
-        changed = lifecycle.transition(finding, state, "owner", [reason, who],
-                                       kind="killed" if action == "killed" else "agent_report", evidence=evidence)
+        reasons = [reason, who]
+        evidence = {"kind": "agent", "agent": agent_info, "attestation": envelope}
+        first = evidence_store.pop("owner_dead", None)
+        if state == liveness.DEAD and first:
+            seconds = int((liveness.now() - datetime.fromisoformat(first["first_seen"])).total_seconds())
+            reasons.append(f"Confirmed by a second check {seconds} seconds after the first, once Kubernetes' "
+                           f"{liveness.TOKEN_CACHE_SECONDS}-second login cache had expired.")
+            evidence["first_attestation"] = first.get("attestation")
+        finding.liveness_evidence = evidence_store
+        killed = action == "killed" or (state == liveness.DEAD and (first or {}).get("action") == "killed")
+        changed = lifecycle.transition(finding, state, "owner", reasons,
+                                       kind="killed" if killed and not first else "agent_report", evidence=evidence)
         if not changed:
+            finding.save(update_fields=["liveness_evidence"])
             lifecycle.record(finding, "agent_checked", f"{reason} {who}", agent=agent.key_id, verdict=verdict)
     finding.refresh_from_db()
     certificate = getattr(finding, "certificate", None)
-    return {"liveness": finding.liveness,
+    return {"liveness": finding.liveness, "pending": liveness.pending_note(finding) or None,
             "certificate": certificate.public_id if certificate and not certificate.revoked_at else None}

@@ -29,7 +29,7 @@ const CONFIRM: Record<KillStep["confirm"], string> = {
 
 const EVENT: Record<string, string> = {
   found: "Found", reanalyzed: "Seen again", rechecked: "Checked again", agent_report: "Agent report",
-  agent_checked: "Agent checked", killed: "Killed", kill_refused: "Kill refused", disclosed: "Sent to the owner",
+  agent_checked: "Agent checked", killed: "Killed", kill_refused: "Kill refused", kill_approved: "Kill approved", disclosed: "Sent to the owner",
   resolution: "Follow-up changed",
 };
 
@@ -137,6 +137,47 @@ function Alive({ f, onChange }: { f: Detail; onChange: (next: Detail) => void })
       </div>
       {open && f.agent_check && (
         <p className="mt-2 text-sm text-muted">"Check now" also asks the owner's KubeProof agent to look inside the cluster on its next round.</p>
+      )}
+    </Card>
+  );
+}
+
+function ApproveKill({ f, onChange }: { f: Detail; onChange: (next: Detail) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const a = f.kill_approval;
+  if (!a || !a.can_approve) return null;
+
+  async function approve() {
+    setBusy(true);
+    setError("");
+    try {
+      onChange(await api.approveKill(String(f.id)));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+  }
+
+  return (
+    <Card className="border-accent!">
+      <h2 className="font-semibold">Your cluster asks before each kill</h2>
+      {a.approved_at ? (
+        <p className="mt-2 text-sm">
+          Approved by {a.approved_by} at {date(a.approved_at)}. Your agent kills it on its next check, within the hour,
+          if nothing depends on it, then KubeProof confirms it is dead.
+        </p>
+      ) : (
+        <>
+          <p className="mt-2 text-sm text-muted">
+            Your agent will delete only the one object this credential depends on, and only if nothing else needs it.
+            The approval is for this credential, once, and lapses after an hour.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <Button onClick={approve} disabled={busy}>{busy ? "Approving" : "Approve kill"}</Button>
+            {error && <span role="alert" className="text-sm text-bad">{error}</span>}
+          </div>
+        </>
       )}
     </Card>
   );
@@ -285,6 +326,7 @@ export default function FindingDetail() {
         </Card>
       )}
       <Alive f={f} onChange={setFresh} />
+      <ApproveKill f={f} onChange={setFresh} />
       <KillPlan f={f} />
       <Permissions f={f} />
       <SendToOwner f={f} onChange={setFresh} />

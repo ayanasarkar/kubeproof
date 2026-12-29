@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
-from . import ledger, lifecycle, liveness, registry, report, samples
+from . import agentapi, ledger, lifecycle, liveness, registry, report, samples
 from .analyze import analyze
 from .auth import CanSubmit, SignedIn, context_of, new_api_key
 from .models import Agent, ApiKey, DeathCertificate, Disclosure, Finding, RegisteredCluster
@@ -102,6 +102,31 @@ def finding_recheck(request, pk):
         note = liveness.pending_note(finding) or (finding.liveness_evidence or {}).get("last_error") or \
             "Public signs checked: nothing has changed."
         lifecycle.record(finding, "rechecked", note)
+    finding.refresh_from_db()
+    return Response(_detail(request, finding))
+
+
+@api_view(["POST"])
+@permission_classes([SignedIn])
+@throttle_classes([RecheckThrottle])
+def finding_approve_kill(request, pk):
+    """The cluster's owner lets their agent kill this one credential, once, within the hour."""
+    context = context_of(request)
+    finding = _find(request, pk)
+    clusters = [c for c in RegisteredCluster.objects.filter(workspace=context.workspace,
+                                                            kill_policy=RegisteredCluster.KillPolicy.APPROVE)
+                if agentapi.in_scope(c).filter(pk=finding.pk).exists()]
+    if not clusters:
+        return Response({"error": "Only the owner of this credential's cluster can approve a kill, and only when "
+                                  "the cluster's kill policy is \"Ask me before each kill\"."}, status=403)
+    if finding.liveness not in liveness.OPEN or liveness.agent_check(finding) is None:
+        return Response({"error": "There is nothing for the agent to kill here."}, status=400)
+    at = timezone.now()
+    finding.kill_approved_at, finding.kill_approved_by, finding.agent_requested_at = at, context.account or "local", at
+    finding.save(update_fields=["kill_approved_at", "kill_approved_by", "agent_requested_at"])
+    lifecycle.record(finding, "kill_approved", f"Kill approved by {finding.kill_approved_by}. The agent may kill it "
+                                               f"on its next check, within the hour, if nothing depends on it.",
+                     by=finding.kill_approved_by, clusters=[c.id for c in clusters])
     finding.refresh_from_db()
     return Response(_detail(request, finding))
 
@@ -270,7 +295,7 @@ def registry_detail(request, pk):
         return Response(status=204)
     policy = _body(request).get("kill_policy")
     if policy not in RegisteredCluster.KillPolicy.values:
-        return Response({"error": "kill_policy must be report or kill_safe."}, status=400)
+        return Response({"error": "kill_policy must be report, approve or kill_safe."}, status=400)
     cluster.kill_policy = policy
     cluster.save(update_fields=["kill_policy"])
     ledger.append(context.workspace, "cluster.kill_policy", {"cluster": pk, "kill_policy": policy,

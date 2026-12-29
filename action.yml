@@ -1,0 +1,64 @@
+name: KubeProof scan
+description: >-
+  Find leaked Kubernetes credentials (service account tokens, kubeconfigs, EKS tokens) in your
+  repository, also inside base64 and nested YAML, without ever using them.
+author: siGnal9
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  path:
+    description: Folder to scan, relative to the repository root.
+    default: "."
+  sarif:
+    description: Where to write the SARIF report, for github/codeql-action/upload-sarif.
+    default: kubeproof.sarif
+  fail-on-findings:
+    description: Fail this step when a credential is found ("true" or "false").
+    default: "true"
+
+outputs:
+  found:
+    description: '"true" when at least one credential was found.'
+    value: ${{ steps.scan.outputs.found }}
+  sarif:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/scanner/go.mod
+        cache: false
+    - id: scan
+      shell: bash
+      # Inputs arrive as environment variables, never pasted into the script.
+      env:
+        KP_ACTION: ${{ github.action_path }}
+        KP_PATH: ${{ inputs.path }}
+        KP_SARIF: ${{ inputs.sarif }}
+        KP_FAIL: ${{ inputs.fail-on-findings }}
+      run: |
+        go build -C "$KP_ACTION/scanner" -o "$RUNNER_TEMP/kubeproof-scan" .
+        set +e
+        "$RUNNER_TEMP/kubeproof-scan" -sarif "$KP_SARIF" -- "$KP_PATH"
+        code=$?
+        set -e
+        if [ "$code" -eq 2 ]; then
+          echo "::error::KubeProof could not finish the scan."
+          exit 2
+        fi
+        if [ "$code" -eq 1 ]; then
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "### KubeProof found leaked Kubernetes credentials" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deleting the file does not kill them: revoke each one at its cluster. See the Security tab, or https://github.com/ayanasarkar/kubeproof" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$KP_FAIL" = "true" ]; then
+            echo "::error::KubeProof found leaked Kubernetes credentials. Revoke them at the cluster: deleting the file does not kill them."
+            exit 1
+          fi
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+        fi

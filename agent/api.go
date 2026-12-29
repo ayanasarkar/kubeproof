@@ -158,6 +158,7 @@ func (a *api) work() (workResponse, error) {
 
 type reportResponse struct {
 	Liveness    string  `json:"liveness"`
+	Pending     *string `json:"pending"`
 	Certificate *string `json:"certificate"`
 }
 

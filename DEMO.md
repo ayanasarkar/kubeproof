@@ -77,7 +77,18 @@ as the owner (high confidence: a registered cluster) and shows it as **Possibly 
 
 The agent sees the pod still exists with the token's UID and that its ReplicaSet will start a new
 one, deletes exactly that pod, checks again, and reports, signed:
-`finding 1 (bound_pod): dead, action killed -> dead`.
+`finding 1 (bound_pod): dead, action killed -> live (dead once; KubeProof confirms with a second check ...)`.
+
+Why not dead yet: a real API server keeps accepting a just-deleted pod's token for about 10 seconds
+(it caches logins), so KubeProof waits for a second look. After 15 seconds:
+
+```bash
+sleep 16 && ./agent/kubeproof-agent once -config demo/agent.json -k8s-url http://127.0.0.1:8001 -allow-kill
+# finding 1 (bound_pod): dead, action none -> dead
+```
+
+On Windows PowerShell: `Start-Sleep 16; .\agent\kubeproof-agent.exe once -config demo\agent.json -k8s-url http://127.0.0.1:8001 -allow-kill`.
+In production the agent runs continuously (`run`), so this happens by itself on its next poll.
 
 **8. Proof**
 
@@ -93,6 +104,9 @@ curl -s http://127.0.0.1:8000/api/certificates/<id>/ > certificate.json
 Change one character of `certificate.json` and run it again: it fails.
 
 **Variations worth showing**
+
+- Choose **Ask me before each kill** for the cluster: the agent kills nothing until you press **Approve
+  kill** on the finding, and the approval lapses after an hour.
 
 - `demo-cluster -bare-pod`: the pod has no controller, so the agent refuses to kill and the finding
   says why.
@@ -129,6 +143,7 @@ For step 7, use the real API server instead of `demo-cluster`:
 kubectl proxy --port 8001 &
 ./agent/kubeproof-agent once -config demo/agent.json -k8s-url http://127.0.0.1:8001 -allow-kill
 kubectl -n payments get pods      # the old pod is gone, the Deployment started a new one
+sleep 16 && ./agent/kubeproof-agent once -config demo/agent.json -k8s-url http://127.0.0.1:8001 -allow-kill  # confirms: dead
 ```
 
 Through `kubectl proxy` the agent uses your own kubeconfig's rights. In production it runs in the

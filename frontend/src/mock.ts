@@ -83,11 +83,12 @@ export function mockDetail(f: Finding): FindingDetail {
   return {
     ...f,
     agent_check: f.secret_kind === "jwt" ? "bound_pod" : "client_cert",
+    kill_approval: ["live", "possibly_live"].includes(f.liveness) && f.secret_kind === "jwt" ? { can_approve: true, approved_at: null, approved_by: "" } : null,
     kill_plan: f.liveness === "live_unrevocable" ? [
       { do: "Kubernetes cannot revoke a client certificate, and system:masters skips every permission check, so removing bindings does not help.", confirm: "none" },
       { do: "Replace the cluster's CA. Every certificate from the old CA stops working.", confirm: "public" },
     ] : [
-      { do: "Delete the pod it is bound to. Its controller starts a new one with a new token, and the leaked one stops working at once.", confirm: "agent" },
+      { do: "Delete the pod it is bound to. Its controller starts a new one with a new token, and the leaked one stops working within about 10 seconds.", confirm: "agent" },
       { do: "Or rotate the cluster's service account signing key: every token signed by the old key stops working.", confirm: "public" },
       { do: "Remove it from where it was published, including the git history.", confirm: "none" },
     ],
