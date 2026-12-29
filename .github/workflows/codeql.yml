@@ -19,13 +19,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python, go, javascript-typescript, actions]
+        include:
+          - {language: python, build-mode: none}
+          - {language: javascript-typescript, build-mode: none}
+          - {language: actions, build-mode: none}
+          # Go can't be analyzed without a build: CodeQL watches both Go modules being built.
+          - {language: go, build-mode: manual}
     steps:
       - uses: actions/checkout@v4
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
       - uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
-          build-mode: none
+          build-mode: ${{ matrix.build-mode }}
+      - if: matrix.build-mode == 'manual'
+        name: Build the scanner and the agent
+        run: |
+          (cd scanner && go build ./...)
+          (cd agent && go build ./...)
       - uses: github/codeql-action/analyze@v3
         with:
           category: /language:${{ matrix.language }}
