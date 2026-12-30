@@ -4,14 +4,14 @@
 #   docker run -p 8000:8000 -e SECRET_KEY=change-me -e PRODUCTION=1 -e ALLOW_NO_SIGN_IN=1 \
 #     -e SECURE_SSL_REDIRECT=0 -e ALLOWED_HOSTS=localhost kubeproof
 #
-# For SSOJet sign-in, build with --build-arg VITE_AUTH=true and set the SSOJET_* variables.
+# Sign-in turns on by itself when the SSOJET_* variables are set. Without them the site stays open.
 
 FROM node:22-slim AS site
 WORKDIR /site
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-ARG VITE_AUTH=false
+ARG VITE_AUTH=true
 ENV VITE_API_URL=/api VITE_USE_MOCK=false VITE_AUTH=${VITE_AUTH}
 RUN npm run build
 
