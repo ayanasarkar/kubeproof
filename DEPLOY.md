@@ -14,22 +14,43 @@ one address. That gives you one link to share, and SSOJet sign-in works later wi
 Until SSOJet is set up, `render.yaml` sets `ALLOW_NO_SIGN_IN=1`, so anyone with the link sees every
 finding. Use only the sample credentials on the public demo.
 
-## Turning on SSOJet sign-in later
+## Turning on SSOJet sign-in
 
 On the Render service, under Environment:
 
-1. Delete `ALLOW_NO_SIGN_IN`.
+1. Add the `SSOJET_*` variables and `APP_BASE_URL` (steps 2 and 3) FIRST, and only then delete
+   `ALLOW_NO_SIGN_IN`. In the other order the server refuses to start.
 2. Add `SSOJET_DOMAIN`, `SSOJET_CLIENT_ID` and `SSOJET_CLIENT_SECRET` from the SSOJet dashboard.
    Add `SSOJET_SESSION_KEY` as a long random string.
 3. Add `APP_BASE_URL`, set to `https://<your-service>.onrender.com`. In SSOJet, allow
    `https://<your-service>.onrender.com/auth/callback` as the redirect URL.
-4. The website needs sign-in built in: change the Dockerfile line `ARG VITE_AUTH=false` to `true`,
-   push, and Render rebuilds.
+
+   In the SSOJet dashboard (from SSOJet's docs, not yet tried by us):
+   Applications > Create Application > Regular Web App. Add the redirect URLs under
+   Application URIs, and copy the Client ID and Client Secret from Credentials.
+
+### Try sign-in on your laptop
+
+In `backend/.env`:
+
+    SSOJET_DOMAIN=...
+    SSOJET_CLIENT_ID=...
+    SSOJET_CLIENT_SECRET=...
+    SSOJET_SESSION_KEY=...
+    APP_BASE_URL=http://localhost:5173
+
+In `frontend/.env`:
+
+    VITE_USE_MOCK=false
+    VITE_API_URL=/api
+    VITE_AUTH=true
+
+Also allow `http://localhost:5173/auth/callback` as a redirect URL.
 
 ## Any other Docker host
 
 ```bash
-docker build -t kubeproof .                        # add --build-arg VITE_AUTH=true for sign-in
+docker build -t kubeproof .
 docker run -p 8000:8000 -e PRODUCTION=1 -e SECRET_KEY=<long random string> \
   -e ALLOWED_HOSTS=<your host name> -e ALLOW_NO_SIGN_IN=1 kubeproof
 ```
@@ -47,7 +68,7 @@ SQLite inside the container, which is lost when the container is replaced.
 | `DATABASE_URL` | the `postgres://` URL your host gives you |
 | `NUM_PROXIES` | `1`, so rate limits count the real visitor, not the host's proxy |
 | `SECURE_SSL_REDIRECT` | leave unset on a host with HTTPS. `0` only for a local test over plain http |
-| `SSOJET_*`, `APP_BASE_URL` | see "Turning on SSOJet sign-in later" |
+| `SSOJET_*`, `APP_BASE_URL` | see "Turning on SSOJet sign-in" |
 | `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` | see `n8n/README.md` |
 | `KUBEPROOF_SIGNING_KEY` | signs death certificates. Base64 of 32 random bytes: `python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"`. Without it the key is derived from `SECRET_KEY`, so changing `SECRET_KEY` would change the key and old certificates would no longer verify. Set it, and keep it |
 | `DEAD_CONFIRM_SECONDS` | `300` (default). How far apart two public signs of death must be seen before a credential counts as dead |

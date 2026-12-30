@@ -2,8 +2,8 @@
 # It builds the Dockerfile (website + API in one service) with a Postgres database.
 #
 # Until SSOJet is set up, ALLOW_NO_SIGN_IN=1 keeps the demo open, so anyone with the
-# link sees every finding. Use only the sample credentials on it. For sign-in, delete
-# ALLOW_NO_SIGN_IN, add the SSOJET_* variables, and set APP_BASE_URL to the site's address.
+# link sees every finding. Use only the sample credentials on it.
+# For sign-in: add the SSOJET_* variables and APP_BASE_URL, then delete ALLOW_NO_SIGN_IN (in that order).
 services:
   - type: web
     name: kubeproof
