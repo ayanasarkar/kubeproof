@@ -6,7 +6,7 @@
 #
 # Sign-in turns on by itself when the SSOJET_* variables are set. Without them the site stays open.
 
-FROM node:22-slim AS site
+FROM node:26-slim AS site
 WORKDIR /site
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
