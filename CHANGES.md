@@ -1,5 +1,13 @@
 # What changed
 
+## 31 December: alerts you can hear
+
+**Voice notes with ElevenLabs.** The n8n workflow can attach a spoken voice note to each Discord alert,
+made with ElevenLabs text to speech. The spoken line names only the event, the risk and the finding
+number, never the cluster, owner or repository. Without a key, or if ElevenLabs fails, the alert goes out
+as text alone. The workflow now answers KubeProof before it posts, so a slow alert never times out the
+backend. Tested on n8n 2.50.23 against stand-in services: see `n8n/README.md`.
+
 ## 29 December: from a working product to one you can hand a customer
 
 **Tested against a real Kubernetes API server.** `e2e/real_cluster.py` runs the whole loop against

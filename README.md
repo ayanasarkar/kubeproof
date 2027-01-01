@@ -169,10 +169,10 @@ The full threat model is [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). To report
 | `e2e/` | The whole loop against a real kube-apiserver and etcd, compared with what the API server does |
 | `action.yml` | The GitHub Action: scan a repository, write SARIF for the Security tab |
 | `frontend/` | React and TypeScript website |
-| `n8n/` | Discord alerts for urgent findings, deaths and confirmed live credentials |
+| `n8n/` | Discord alerts for urgent findings, deaths and confirmed live credentials, with optional ElevenLabs voice notes |
 | `docs/` | The problem and its evidence, threat model, limits, architecture, product notes |
 
-Built with Django REST Framework, Go, React and TypeScript, SSOJet (sign-in) and n8n (alerts).
+Built with Django REST Framework, Go, React and TypeScript, SSOJet (sign-in), n8n (alerts) and ElevenLabs (spoken alerts).
 
 ## Documentation
 

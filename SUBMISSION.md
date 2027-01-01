@@ -63,7 +63,7 @@ from scripts/gke-check.ps1.
 **Built with**
 
 Go (scanner and agent, standard library only), Django REST Framework and PostgreSQL (API), React and
-TypeScript (website), SSOJet (sign-in), n8n (Discord alerts).
+TypeScript (website), SSOJet (sign-in), n8n (Discord alerts), ElevenLabs (spoken voice notes on alerts).
 
 ## Links
 
