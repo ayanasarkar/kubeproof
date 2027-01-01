@@ -33,7 +33,6 @@ export function Gate({ session, children }: { session: ReturnType<typeof useSess
         className="px px-press m-[3px] inline-block bg-accent px-4 py-2 font-pixel text-sm text-on-accent [--edge:var(--color-accent)]">
         Sign in
       </a>
-      <p className="mt-3 text-sm text-muted">Sign-in by SSOJet</p>
     </Card>
   );
 }
