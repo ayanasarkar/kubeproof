@@ -211,8 +211,11 @@ export function Developers() {
 const QUESTIONS = [
   ["Does it log in to the cluster?", "No. It uses public keys, the server's certificate, and the owner's own cluster answering about its own objects."],
   ["Do you store what I paste?", "No. Only a fingerprint and the results. Guessable secrets get a keyed fingerprint."],
-  ["How can you know it is dead without trying it?", "Public signs, each seen twice: the issuer drops the signing key, the cluster is deleted, the CA is replaced, or it expires. Or the owner's agent sees that the pod, Secret or service account it depends on is gone, and signs what it saw."],
-  ["What can the agent change in my cluster?", "Nothing, unless you start it with -allow-kill and turn kills on. Then it deletes only the exact pod or Secret (matched by UID or a salted hash) that keeps the leaked credential working, only when nothing depends on it, at most 10 an hour."],
+  ["How can you know it is dead without trying it?", "Public signs, each seen twice: the issuer drops the signing key, the cluster is deleted, the CA is replaced, or it expires. Or the owner's agent sees that the pod, Secret or service account it depends on is gone. The agent looks twice, at least 15 seconds apart, because Kubernetes keeps accepting a just-deleted token for about 10 seconds."],
+  ["What can the agent change in my cluster?", "Nothing, unless you apply the kill add-on, start the agent with -allow-kill and turn kills on for the cluster. Then it deletes only the exact pod or Secret (matched by UID or a salted hash) that keeps the leaked credential working, only when nothing depends on it, at most 10 an hour."],
+  ["Can it ask me before every kill?", "Yes. On the Clusters page, choose “Ask me before each kill”. Each finding then gets an “Approve kill” button, and the agent kills only what a person approved. An approval lasts one hour."],
+  ["Can I use it in CI?", "Yes. Add the KubeProof GitHub Action to a workflow. It fails the build when it finds a credential, and writes a report you can upload to GitHub's Security tab."],
+  ["Can I run it myself?", "Yes. The scanner, the agent, the backend and the website are in one public repository, and the whole service runs from one Docker image. See DEPLOY.md."],
   ["Which clusters work?", "GKE, EKS and AKS tokens are proven from outside. Any cluster with the agent installed, self-managed ones too, can be checked from inside."],
 ];
 
