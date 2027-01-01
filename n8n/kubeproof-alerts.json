@@ -1,6 +1,6 @@
 {
   "id": "KubeProofAlerts1",
-  "name": "KubeProof alerts to Discord",
+  "name": "KubeProof alerts to Discord, with ElevenLabs voice notes",
   "nodes": [
     {
       "parameters": {
@@ -33,6 +33,30 @@
               "id": "a2",
               "name": "discordWebhookUrl",
               "value": "https://discord.com/api/webhooks/PASTE/YOURS",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "elevenLabsApiKey",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "a4",
+              "name": "elevenLabsVoiceId",
+              "value": "JBFqnCBsd6RMkjVDRZzb",
+              "type": "string"
+            },
+            {
+              "id": "a5",
+              "name": "elevenLabsModel",
+              "value": "eleven_multilingual_v2",
+              "type": "string"
+            },
+            {
+              "id": "a6",
+              "name": "elevenLabsApiUrl",
+              "value": "https://api.elevenlabs.io",
               "type": "string"
             }
           ]
@@ -83,24 +107,24 @@
     },
     {
       "parameters": {
-        "jsCode": "// Turns KubeProof's event into a short Discord message.\nconst f = $('KubeProof alert').first().json.body;\nconst settings = $('Settings').first().json;\nconst c = f.cluster;\nconst where = c ? [c.provider, c.name, c.location ? '(' + c.location + ')' : ''].filter(Boolean).join(' ') : 'not identified';\nconst owner = (f.owners || [])[0];\nconst lived = (s) => s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : Math.round(s / 3600) + ' hours';\nconst heads = {\n  'finding.urgent': `KubeProof alert: ${String(f.risk).toUpperCase()} finding #${f.id}`,\n  'finding.dead': `Dead: leaked credential #${f.id} no longer works` + (f.time_to_dead_seconds != null ? ` (it lived ${lived(f.time_to_dead_seconds)} after it was found)` : ''),\n  'finding.live': `Still alive: the owner's cluster confirms leaked credential #${f.id} works`,\n  'finding.live_unrevocable': `Live and cannot be revoked: admin certificate #${f.id}`,\n};\nconst why = f.event === 'finding.urgent' ? (f.risk_reasons || [])[0] : (f.liveness_reasons || [])[0];\nconst lines = [\n  heads[f.event] || `KubeProof: ${f.event} #${f.id}`,\n  `Cluster: ${where}`,\n  `Why: ${why || '-'}`,\n  `Likely owner: ${owner ? `${owner.name} (${owner.confidence})` + (owner.contact ? `, contact ${owner.contact}` : '') : 'unknown'}`,\n  `Found at: ${(f.sources || [])[0] || 'not given'}`,\n];\nif (f.url) lines.push(`Open: ${f.url}`);\nreturn [{ json: { content: lines.join('\\n'), discordWebhookUrl: settings.discordWebhookUrl } }];"
+        "jsCode": "// Turns KubeProof's event into a short Discord message, and a shorter line to speak.\nconst f = $('KubeProof alert').first().json.body;\nconst settings = $('Settings').first().json;\nconst c = f.cluster;\nconst where = c ? [c.provider, c.name, c.location ? '(' + c.location + ')' : ''].filter(Boolean).join(' ') : 'not identified';\nconst owner = (f.owners || [])[0];\nconst lived = (s) => s < 120 ? s + ' seconds' : s < 7200 ? Math.round(s / 60) + ' minutes' : Math.round(s / 3600) + ' hours';\nconst heads = {\n  'finding.urgent': `KubeProof alert: ${String(f.risk).toUpperCase()} finding #${f.id}`,\n  'finding.dead': `Dead: leaked credential #${f.id} no longer works` + (f.time_to_dead_seconds != null ? ` (it lived ${lived(f.time_to_dead_seconds)} after it was found)` : ''),\n  'finding.live': `Still alive: the owner's cluster confirms leaked credential #${f.id} works`,\n  'finding.live_unrevocable': `Live and cannot be revoked: admin certificate #${f.id}`,\n};\nconst why = f.event === 'finding.urgent' ? (f.risk_reasons || [])[0] : (f.liveness_reasons || [])[0];\nconst lines = [\n  heads[f.event] || `KubeProof: ${f.event} #${f.id}`,\n  `Cluster: ${where}`,\n  `Why: ${why || '-'}`,\n  `Likely owner: ${owner ? `${owner.name} (${owner.confidence})` + (owner.contact ? `, contact ${owner.contact}` : '') : 'unknown'}`,\n  `Found at: ${(f.sources || [])[0] || 'not given'}`,\n];\nif (f.url) lines.push(`Open: ${f.url}`);\n\n// The spoken line names no cluster, owner or repository: only the event, the risk and the number.\n// So nothing that identifies a company goes to ElevenLabs.\nconst id = Number(f.id);\nconst risk = ['low', 'medium', 'high', 'critical'].includes(f.risk) ? f.risk : 'high';\nconst spokenHeads = {\n  'finding.urgent': `KubeProof alert. A ${risk} risk Kubernetes credential has leaked. Finding ${id}.`,\n  'finding.live': `Heads up. The owner's cluster confirms that leaked credential ${id} still works. Open KubeProof to kill it.`,\n  'finding.live_unrevocable': `Urgent. Leaked admin certificate ${id} still works, and it cannot be revoked. Open KubeProof now.`,\n  'finding.dead': `Good news. Leaked credential ${id} is proven dead` + (f.time_to_dead_seconds != null ? `, ${lived(f.time_to_dead_seconds)} after it was found.` : '.'),\n};\nconst spoken = Number.isInteger(id) ? (spokenHeads[f.event] || '') : '';\nconst voice = Boolean(String(settings.elevenLabsApiKey || '').trim() && spoken);\nreturn [{ json: {\n  content: lines.join('\\n'),\n  discordWebhookUrl: settings.discordWebhookUrl,\n  spoken,\n  voice,\n  fileName: `kubeproof-finding-${Number.isInteger(id) ? id : 'alert'}.mp3`,\n} }];"
       },
       "id": "5b6f2c1e-1a10-4c3e-9d01-000000000004",
       "name": "Write the message",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        660,
+        880,
         200
       ]
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $json.discordWebhookUrl }}",
+        "url": "={{ $('Write the message').first().json.discordWebhookUrl }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ content: $json.content }) }}",
+        "jsonBody": "={{ JSON.stringify({ content: $('Write the message').first().json.content }) }}",
         "options": {}
       },
       "id": "5b6f2c1e-1a10-4c3e-9d01-000000000005",
@@ -108,8 +132,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        880,
-        200
+        1980,
+        300
       ]
     },
     {
@@ -123,7 +147,7 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        1100,
+        660,
         200
       ]
     },
@@ -142,6 +166,157 @@
       "position": [
         660,
         420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "v1",
+              "leftValue": "={{ $json.voice }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000008",
+      "name": "Voice note on?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.elevenLabsApiUrl.replace(/\\/+$/, '') }}/v1/text-to-speech/{{ encodeURIComponent($('Settings').first().json.elevenLabsVoiceId) }}?output_format=mp3_44100_128",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "xi-api-key",
+              "value": "={{ $('Settings').first().json.elevenLabsApiKey }}"
+            },
+            {
+              "name": "Accept",
+              "value": "audio/mpeg"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.spoken, model_id: $('Settings').first().json.elevenLabsModel }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "voice"
+            }
+          }
+        }
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000009",
+      "name": "ElevenLabs speech",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Names the audio so Discord shows a player. If ElevenLabs failed, the text alert still goes out.\nconst name = $('Write the message').first().json.fileName;\nreturn $input.all().map((item) => {\n  const voice = item.binary && item.binary.voice;\n  const ok = Boolean(voice && !item.json.error && String(voice.mimeType || '').startsWith('audio/'));\n  if (ok) {\n    voice.fileName = name;\n    voice.fileExtension = 'mp3';\n    voice.mimeType = 'audio/mpeg';\n  }\n  return { json: { hasVoice: ok }, binary: ok ? { voice } : undefined };\n});"
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000010",
+      "name": "Name the voice note",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "v2",
+              "leftValue": "={{ $json.hasVoice }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000011",
+      "name": "Got a voice note?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Write the message').first().json.discordWebhookUrl }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "payload_json",
+              "value": "={{ JSON.stringify({ content: $('Write the message').first().json.content }) }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "files[0]",
+              "inputDataFieldName": "voice"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5b6f2c1e-1a10-4c3e-9d01-000000000012",
+      "name": "Send to Discord with voice note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        0
       ]
     }
   ],
@@ -172,7 +347,7 @@
       "main": [
         [
           {
-            "node": "Write the message",
+            "node": "Reply OK",
             "type": "main",
             "index": 0
           }
@@ -186,8 +361,37 @@
         ]
       ]
     },
+    "Reply OK": {
+      "main": [
+        [
+          {
+            "node": "Write the message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Write the message": {
       "main": [
+        [
+          {
+            "node": "Voice note on?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Voice note on?": {
+      "main": [
+        [
+          {
+            "node": "ElevenLabs speech",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Send to Discord",
@@ -197,11 +401,40 @@
         ]
       ]
     },
-    "Send to Discord": {
+    "ElevenLabs speech": {
       "main": [
         [
           {
-            "node": "Reply OK",
+            "node": "Name the voice note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name the voice note": {
+      "main": [
+        [
+          {
+            "node": "Got a voice note?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Got a voice note?": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord with voice note",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send to Discord",
             "type": "main",
             "index": 0
           }
