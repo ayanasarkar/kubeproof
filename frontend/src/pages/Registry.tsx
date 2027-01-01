@@ -142,12 +142,13 @@ function ClusterCard({ r, onChange }: { r: Registration; onChange: () => void })
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function act(work: () => Promise<unknown>) {
+  // reload = false keeps this card mounted, so what it is showing is not lost
+  async function act(work: () => Promise<unknown>, reload = true) {
     setBusy(true);
     setError("");
     try {
       await work();
-      onChange();
+      if (reload) onChange();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -189,7 +190,7 @@ function ClusterCard({ r, onChange }: { r: Registration; onChange: () => void })
         {!enrollment ? (
           <div className="mt-3">
             <Button variant="secondary" disabled={busy}
-              onClick={() => act(async () => setEnrollment(await api.enrollAgent(r.id)))}>Connect an agent</Button>
+              onClick={() => act(async () => setEnrollment(await api.enrollAgent(r.id)), false)}>Connect an agent</Button>
           </div>
         ) : (
           <div className="mt-3">
