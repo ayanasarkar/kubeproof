@@ -8,7 +8,7 @@ that it is dead. Nobody ever logs in with the credential, not to check it, and n
 
 ![KubeProof landing page](docs/images/landing.png)
 
-## Why
+## Why ?
 
 Finding leaked secrets is solved. Getting them killed is not.
 
